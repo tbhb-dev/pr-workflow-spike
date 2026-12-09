@@ -296,10 +296,12 @@ func TestVerdictNoteIsTheFixBrief(t *testing.T) {
 	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(func(_ workflow.Context, in RunWFInput) (wf.RunResult, error) {
 		if in.Run.Profile == wf.ProfileFix {
 			brief = in.Run.Brief
-			return wf.RunResult{Launched: true, OK: true}, nil
 		}
-		return wf.RunResult{Launched: true, OK: true, Verdict: wf.VerdictRequestChanges, VerdictNote: "rename Foo to Bar"}, nil
-	})
+		return wf.RunResult{Launched: true, OK: true}, nil
+	}).After(30 * time.Minute)
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(wf.SigAgent, wf.AgentSignal{Run: view(t, env).Active, Kind: wf.VerdictRequestChanges, Note: "rename Foo to Bar"})
+	}, 2*time.Minute)
 	env.ExecuteWorkflow(PR, prInput())
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
