@@ -6,6 +6,8 @@ package activities
 import (
 	"context"
 	"errors"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/telemetry"
+	"go.opentelemetry.io/otel/trace"
 	"net/url"
 	"time"
 
@@ -22,6 +24,8 @@ func failedJob(j ghclient.Job) bool {
 // same job was red on the commit before the merge and whether the job has flaked on main (failed in one
 // attempt of a run that later passed). It issues no reruns.
 func (a *A) ReadMainCI(ctx context.Context, repo string, n int) (wf.MainState, error) {
+	ctx, span := telemetry.Tracer().Start(ctx, "main.step", trace.WithAttributes(telemetry.Keys{Repo: repo, PR: n}.Attrs()...))
+	defer span.End()
 	a.GH.Fresh()
 	p, err := a.GH.GetPR(ctx, repo, n)
 	if err != nil {

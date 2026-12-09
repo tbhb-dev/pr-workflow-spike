@@ -53,6 +53,7 @@ type PRInput struct {
 	Bases    int
 	Reviews  int
 	Requeues int
+	Life     LifeState // carried across continue-as-new
 }
 
 type BuildInput struct {
@@ -64,6 +65,7 @@ type BuildInput struct {
 	T       config.Timeouts
 	Hosts   []string
 	Class   string
+	ReadyMs int64 // when the issue became Ready (Intake start), for the lifecycle report
 }
 
 type PRView struct {
@@ -91,6 +93,8 @@ type PRView struct {
 	Main []MainDecision
 	// MainSHA is the merge commit whose CI the workflow watches after the merge.
 	MainSHA string
+	// Life is the lifecycle timestamps (workflow.Now at each transition).
+	Life LifeState
 }
 
 // MainDecision is what the workflow decided for one failed job of main's CI, and why.
@@ -159,9 +163,25 @@ func remember(seen []string, id string) ([]string, bool) {
 }
 
 // PR is the PR parent. One per pull request; it owns the order: CI, fix, review, base merge, merge.
-func PR(ctx workflow.Context, in PRInput) error {
+func PR(ctx workflow.Context, in PRInput) (prErr error) {
 	log := workflow.GetLogger(ctx)
-	view := PRView{Stage: "start", Fixes: in.Fixes, Bases: in.Bases, Reviews: in.Reviews, Requeues: in.Requeues}
+	view := PRView{Stage: "start", Fixes: in.Fixes, Bases: in.Bases, Reviews: in.Reviews, Requeues: in.Requeues, Life: in.Life}
+	if view.Life.PROpenMs == 0 {
+		view.Life.PROpenMs = workflow.Now(ctx).UnixMilli() // no Build signal yet: this execution's start stands for the open
+	}
+	defer func() {
+		var can *workflow.ContinueAsNewError
+		if prErr == nil || errors.As(prErr, &can) {
+			return
+		}
+		reason := "error"
+		var ae *temporal.ApplicationError
+		if errors.As(prErr, &ae) {
+			reason = ae.Type()
+		}
+		lifeEvent(ctx, in.Repo, view.Life.Issue, in.PR, view.Head, "failed", workflow.Now(ctx).UnixMilli(), "reason", reason)
+		lifeCount(ctx, "spike_pr_failed_total", map[string]string{"repo": in.Repo, "reason": reason})
+	}()
 	// Run keys carry this incarnation tag, so a PR workflow restarted by hand never attaches to the finished runs of an earlier one (launch names are stable per key).
 	ep := workflow.GetInfo(ctx).WorkflowExecution.RunID[:6]
 	if err := workflow.SetQueryHandler(ctx, wf.QueryState, func() (PRView, error) { return view, nil }); err != nil {
@@ -187,6 +207,9 @@ func PR(ctx workflow.Context, in PRInput) error {
 				if len(view.Agent) > maxAgent {
 					view.Agent = view.Agent[len(view.Agent)-maxAgent:]
 				}
+				if s.Kind == wf.VerdictApprove || s.Kind == wf.VerdictRequestChanges {
+					view.Life.firstVerdict(gctx, in, view.Head)
+				}
 				if react && (s.Kind == wf.VerdictApprove || s.Kind == wf.VerdictRequestChanges) {
 					view.Verdicts[s.Run] = s.Kind
 					if s.Run == view.Active {
@@ -196,6 +219,26 @@ func PR(ctx workflow.Context, in PRInput) error {
 			}
 		})
 	}
+
+	// The Build that opened this PR tells it the issue and when the issue became Ready (the signal may arrive
+	// before or after the webhook that starts this workflow: the sender uses signal-with-start).
+	metaCh := workflow.GetSignalChannel(ctx, SigLifeMeta)
+	workflow.Go(ctx, func(gctx workflow.Context) {
+		for {
+			var m LifeMeta
+			metaCh.Receive(gctx, &m)
+			if m.Issue > 0 {
+				view.Life.Issue = m.Issue
+			}
+			if m.ReadyMs > 0 {
+				view.Life.ReadyMs = m.ReadyMs
+			}
+			if m.PROpenMs > 0 {
+				view.Life.PROpenMs = m.PROpenMs
+			}
+			view.Life.noteState(in, 0)
+		}
+	})
 
 	// mq: a dequeued PR is classified, not re-enqueued blindly, and `behind` alone is not a reason to merge the base.
 	mq := workflow.GetVersion(ctx, "merge-queue-ejection", workflow.DefaultVersion, 1) >= 1
@@ -300,7 +343,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 			}
 			note("launch refused for " + res.Key + ": " + res.LaunchError)
 			view.Stage = "launch_refused"
-			setStage(ctx, view.Stage)
+			stageChanged(ctx, in, &view)
 			return temporal.NewApplicationError("launch refused: "+res.LaunchError, wf.ErrLaunchRefused)
 		}
 		if err != nil || !res.Launched {
@@ -321,7 +364,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 	// fail) and parks until the head moves or the PR leaves.
 	escalate := func(msg, head string) error {
 		view.Stage = "needs_operator"
-		setStage(ctx, view.Stage)
+		stageChanged(ctx, in, &view)
 		_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActComment, in.Repo, in.PR, msg).Get(ctx, nil)
 		for {
 			waitFor(24 * time.Hour)
@@ -347,6 +390,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 		pending = 0
 		if workflow.GetInfo(ctx).GetContinueAsNewSuggested() || rounds > 300 {
 			in.Seen, in.Fixes, in.Bases, in.Reviews, in.Requeues = seen, view.Fixes, view.Bases, view.Reviews, view.Requeues
+			in.Life = view.Life
 			return workflow.NewContinueAsNewError(ctx, PR, in)
 		}
 		rounds++
@@ -354,9 +398,10 @@ func PR(ctx workflow.Context, in PRInput) error {
 		if err != nil {
 			return err
 		}
+		view.Life.noteState(in, st.Issue)
 		if st.Merged || !st.Open {
 			view.Stage = map[bool]string{true: "merged", false: "closed"}[st.Merged]
-			setStage(ctx, view.Stage)
+			stageChanged(ctx, in, &view)
 			if st.Merged && workflow.GetVersion(ctx, "main-step", workflow.DefaultVersion, 1) >= 1 {
 				return mainStep(ctx, in, &view, st, drain, waitFor)
 			}
@@ -390,7 +435,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 		switch {
 		case st.InQueue:
 			view.Stage = "in_queue"
-			setStage(ctx, view.Stage)
+			stageChanged(ctx, in, &view)
 			if queuedAt.IsZero() {
 				queuedAt = workflow.Now(ctx)
 			}
@@ -420,7 +465,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 				}
 				view.Requeues++
 				view.Stage = "classify"
-				setStage(ctx, view.Stage)
+				stageChanged(ctx, in, &view)
 				var jobs []wf.JobClass
 				var cerr error
 				if mergeGroupRun > 0 {
@@ -443,7 +488,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 					}
 					view.Fixes++
 					view.Stage = "fix"
-					setStage(ctx, view.Stage)
+					stageChanged(ctx, in, &view)
 					res, err := run(wf.RunInput{
 						Key: fmt.Sprintf("%s/%d/fix/%d-%s", in.Repo, in.PR, nextRun(), ep), Repo: in.Repo,
 						Profile: wf.ProfileFix, Branch: st.HeadRef,
@@ -467,7 +512,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 			}
 			view.Bases++
 			view.Stage = "base_merge"
-			setStage(ctx, view.Stage)
+			stageChanged(ctx, in, &view)
 			res, err := run(wf.RunInput{
 				Key: fmt.Sprintf("%s/%d/base/%d-%s", in.Repo, in.PR, view.Bases, ep), Repo: in.Repo,
 				Profile: wf.ProfileBaseMerge, Branch: st.HeadRef,
@@ -494,14 +539,14 @@ func PR(ctx workflow.Context, in PRInput) error {
 		case "failure":
 			if view.Fixes >= 3 {
 				view.Stage = "needs_human"
-				setStage(ctx, view.Stage)
+				stageChanged(ctx, in, &view)
 				_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActComment, in.Repo, in.PR,
 					"The fix limit (3) was reached; handing this pull request to a person.").Get(ctx, nil)
 				return temporal.NewApplicationError("fix limit", "FixLimit")
 			}
 			view.Fixes++
 			view.Stage = "fix"
-			setStage(ctx, view.Stage)
+			stageChanged(ctx, in, &view)
 			res, err := run(wf.RunInput{
 				Key: fmt.Sprintf("%s/%d/fix/%d-%s", in.Repo, in.PR, nextRun(), ep), Repo: in.Repo,
 				Profile: wf.ProfileFix, Branch: st.HeadRef,
@@ -519,7 +564,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 			continue
 		case "none", "pending":
 			view.Stage = "ci"
-			setStage(ctx, view.Stage)
+			stageChanged(ctx, in, &view)
 			if workflow.Now(ctx).After(ciDeadline) {
 				return temporal.NewApplicationError("CI never finished for "+st.HeadSHA, "CITimeout")
 			}
@@ -530,7 +575,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 		// CI green at this head.
 		if st.BlockedAtHead || verdictAt[st.HeadSHA] == wf.VerdictRequestChanges {
 			view.Stage = "changes_requested"
-			setStage(ctx, view.Stage)
+			stageChanged(ctx, in, &view)
 			if view.Fixes >= 3 {
 				return temporal.NewApplicationError("fix limit", "FixLimit")
 			}
@@ -544,7 +589,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 				}
 				if rerr != nil || body == "" {
 					view.Stage = "needs_human"
-					setStage(ctx, view.Stage)
+					stageChanged(ctx, in, &view)
 					view.LastError = "could not read the review that requested changes"
 					return temporal.NewApplicationError(view.LastError, "ReviewUnreadable")
 				}
@@ -567,7 +612,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 		if !st.ApprovedAtHead && verdictAt[st.HeadSHA] != wf.VerdictApprove {
 			if view.QuotaEvents >= maxQuotaEvents {
 				view.Stage = "parked_quota"
-				setStage(ctx, view.Stage)
+				stageChanged(ctx, in, &view)
 				view.LastError = fmt.Sprintf("review parked: %d runs hit the provider usage limit; waiting for an event", view.QuotaEvents)
 				waitFor(24 * time.Hour)
 				if pending > 0 {
@@ -580,7 +625,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 			}
 			view.Reviews++
 			view.Stage = "review"
-			setStage(ctx, view.Stage)
+			stageChanged(ctx, in, &view)
 			res, err := run(wf.RunInput{
 				Key: fmt.Sprintf("%s/%d/review/%d-%s", in.Repo, in.PR, nextRun(), ep), Repo: in.Repo,
 				Profile: wf.ProfileReview, Branch: st.HeadRef,
@@ -622,7 +667,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 
 		// Approved at the head, CI green, mergeable: through the queue.
 		view.Stage = "merge"
-		setStage(ctx, view.Stage)
+		stageChanged(ctx, in, &view)
 		var out string
 		err = workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActMergePR, in.Repo, in.PR, st.HeadSHA).Get(ctx, &out)
 		if err != nil {
@@ -659,6 +704,7 @@ func runReview(ctx workflow.Context, in PRInput, ri wf.RunInput, verdicts workfl
 	var err error
 	var verdict, vnote string
 	done := false
+	rstart := workflow.Now(ctx).UnixMilli()
 	sel := workflow.NewSelector(ctx)
 	sel.AddFuture(child, func(f workflow.Future) { err = f.Get(ctx, &res); done = true })
 	sel.AddReceive(verdicts, func(c workflow.ReceiveChannel, _ bool) {
@@ -684,6 +730,17 @@ func runReview(ctx workflow.Context, in PRInput, ri wf.RunInput, verdicts workfl
 	}
 	res.Key = ri.Key
 	res.Verdict, res.VerdictNote = verdict, vnote
+	vk := "none"
+	switch verdict {
+	case wf.VerdictApprove:
+		vk = "GO"
+	case wf.VerdictRequestChanges:
+		vk = "BLOCK"
+	}
+	lifeCount(ctx, "spike_verdict_total", map[string]string{"repo": in.Repo, "verdict": vk})
+	if verdict != "" {
+		lifeObserve(ctx, in.Repo, "review_verdict", rstart)
+	}
 	return res, err
 }
 
@@ -780,6 +837,14 @@ func Run(ctx workflow.Context, in RunWFInput) (wf.RunResult, error) {
 			res.Ended = err == nil
 			res.OK = err == nil && hr.ExitCode == "0" && !hr.Quota
 			var ae *temporal.ApplicationError
+			lr := "started"
+			switch {
+			case errors.As(err, &ae) && ae.Type() == wf.ErrLaunchRefused:
+				lr = "refused"
+			case !hr.Launched:
+				lr = "failed"
+			}
+			lifeCount(ctx, "spike_launch_total", map[string]string{"repo": r.Repo, "result": lr})
 			if errors.As(err, &ae) && ae.Type() == wf.ErrLaunchRefused {
 				// F17: a launch refusal that retrying cannot fix. No agent ran; say why and stop here.
 				res.LaunchError, res.Launched, res.Ended = ae.Message(), false, false
@@ -861,6 +926,13 @@ func Build(ctx workflow.Context, in BuildInput) (wf.RunResult, error) {
 			continue
 		}
 		res.Detail = fmt.Sprintf("%s; PR #%d", res.Detail, n)
+		if workflow.GetVersion(ctx, "life-meta", workflow.DefaultVersion, 1) >= 1 {
+			openMs := workflow.Now(ctx).UnixMilli()
+			lifeEvent(ctx, in.Repo, in.Issue, n, "", "pr_open", openMs)
+			lifeObserve(ctx, in.Repo, "ready_to_pr_open", in.ReadyMs)
+			// Signal-with-start: the PR workflow may not exist yet (the webhook can lose the race).
+			_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), ActSignalLifeMeta, in, n, LifeMeta{Issue: in.Issue, ReadyMs: in.ReadyMs, PROpenMs: openMs}).Get(ctx, nil)
+		}
 		return res, nil
 	}
 	return res, last
@@ -942,6 +1014,9 @@ func Cap(ctx workflow.Context, in CapInput) error {
 					if live[RunID(h)] || !asked[RunID(h)] { // a key reserved while we asked stays
 						out = append(out, h)
 					}
+				}
+				for i := 0; i < len(held)-len(out); i++ {
+					lifeCount(gctx, "spike_lease_leak_total", map[string]string{"repo": in.Repo}) // a slot freed by the sweep leaked
 				}
 				held = out
 			}
@@ -1054,14 +1129,14 @@ func mainStep(ctx workflow.Context, in PRInput, view *PRView, st wf.PRState, dra
 				}
 			}
 			view.Stage = "done"
-			setStage(ctx, view.Stage)
+			stageChanged(ctx, in, view)
 			return nil
 		case "failure":
 		default:
 			if !workflow.Now(ctx).Before(deadline) {
 				why := "no green result from main's runs on " + ms.SHA + " within " + in.T.MainWait.String() + " (last state: " + ms.CI + ")"
 				view.Stage = "main-unknown"
-				setStage(ctx, view.Stage)
+				stageChanged(ctx, in, view)
 				view.Reactions = append(view.Reactions, why)
 				view.LastError = why
 				_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActComment, in.Repo, in.PR, why).Get(ctx, nil)
@@ -1069,7 +1144,7 @@ func mainStep(ctx workflow.Context, in PRInput, view *PRView, st wf.PRState, dra
 			}
 			if view.Stage != "main" {
 				view.Stage = "main"
-				setStage(ctx, view.Stage)
+				stageChanged(ctx, in, view)
 			}
 			waitFor(in.T.Reconcile)
 			continue
@@ -1114,14 +1189,14 @@ func mainStep(ctx workflow.Context, in PRInput, view *PRView, st wf.PRState, dra
 		}
 		if len(fix) == 0 && len(attached) > 0 {
 			view.Stage = "main-broken"
-			setStage(ctx, view.Stage)
+			stageChanged(ctx, in, view)
 			return nil
 		}
 		// The PR's own red, or a red run with no failed job to name (cancelled, startup_failure, ...).
 		// Nothing starts a fix-forward run and nothing is reverted; the comment is what tells a person.
 		why := "main is red on " + ms.SHA + "; fix forward, nothing was reverted"
 		view.Stage = "main-red"
-		setStage(ctx, view.Stage)
+		stageChanged(ctx, in, view)
 		view.Reactions = append(view.Reactions, why)
 		view.LastError = why
 		_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActComment, in.Repo, in.PR, why).Get(ctx, nil)

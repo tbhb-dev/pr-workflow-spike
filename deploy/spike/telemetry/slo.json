@@ -1,0 +1,15 @@
+{
+  "_note": "First draft. Thresholds are placeholders until the spike's runs set them; target 0 = measured only. Marks: 'spike-measured n=<N>' once the rule (design C) sets a target, else 'measured only'.",
+  "slis": [
+    {"id": "ready_to_pr_open", "kind": "latency", "source": "hist", "pair": "ready_to_pr_open", "threshold_s": 900, "target": 0, "mark": "measured only"},
+    {"id": "pr_open_to_merged", "kind": "latency", "source": "events", "pair": "pr_open_to_merged", "threshold_s": 1800, "target": 0, "mark": "measured only"},
+    {"id": "pr_open_to_first_verdict", "kind": "latency", "source": "hist", "pair": "pr_open_to_first_verdict", "threshold_s": 900, "target": 0, "mark": "measured only"},
+    {"id": "merged_to_main_green", "kind": "latency", "source": "hist", "pair": "merged_to_main_green", "threshold_s": 600, "target": 0, "mark": "measured only"},
+    {"id": "review_verdict_latency", "kind": "latency", "source": "hist", "pair": "review_verdict", "threshold_s": 600, "target": 0, "mark": "measured only"},
+    {"id": "fixforward_to_green", "kind": "latency", "source": "hist", "pair": "fixforward_to_green", "threshold_s": 1800, "target": 0, "mark": "measured only"},
+    {"id": "launch_success", "kind": "launch", "target": 0, "mark": "measured only"},
+    {"id": "duplicate_starts", "kind": "zero", "metric": "spike_duplicate_start_total", "mark": "must be 0"},
+    {"id": "lease_leaks", "kind": "zero", "metric": "spike_lease_leak_total", "mark": "must be 0"},
+    {"id": "conformance", "kind": "conformance", "target": 0, "mark": "measured only"}
+  ]
+}

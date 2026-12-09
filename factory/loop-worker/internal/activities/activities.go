@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
@@ -32,6 +34,7 @@ import (
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/ghclient"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/launcher"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/lease"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/telemetry"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/workflows"
 )
@@ -234,6 +237,8 @@ func (a *A) OpenPR(ctx context.Context, repo, branch, title, body string) (int, 
 }
 
 func (a *A) MergePR(ctx context.Context, repo string, n int, head string) (string, error) {
+	ctx, span := telemetry.Tracer().Start(ctx, "merge", trace.WithAttributes(telemetry.Keys{Repo: repo, PR: n, Head: head}.Attrs()...))
+	defer span.End()
 	e, err := a.GH.EnqueuePR(ctx, repo, n, head)
 	if err != nil {
 		return "", err
@@ -324,6 +329,18 @@ func (a *A) SignalPR(ctx context.Context, ev wf.Event) (int, error) {
 		}
 	}
 	return len(ids), nil
+}
+
+// SignalLifeMeta tells the PR workflow of a just-opened PR which issue it came from and when that issue became
+// Ready. It signal-with-starts, because the pull_request webhook that starts the PR workflow may arrive later.
+func (a *A) SignalLifeMeta(ctx context.Context, in workflows.BuildInput, pr int, m workflows.LifeMeta) error {
+	id := workflows.PRID(in.Repo, pr)
+	_, err := a.TC.SignalWithStartWorkflow(ctx, id, workflows.SigLifeMeta, m, client.StartWorkflowOptions{
+		ID: id, TaskQueue: "loops",
+		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
+		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE,
+	}, workflows.PR, workflows.PRInput{Repo: in.Repo, PR: pr, T: in.T, Hosts: in.Hosts, Class: in.Class})
+	return err
 }
 
 // ---------- the cap singleton ----------
@@ -431,9 +448,20 @@ func (a *A) RunHarness(ctx context.Context, req wf.HarnessRequest) (wf.HarnessRe
 		return wf.HarnessReply{}, err
 	}
 	rep := wf.HarnessReply{Name: req.Name, Branch: req.Branch}
+	// The agent run is its own trace, linked to the step that launched it (this activity's span) and carried into
+	// the run as SPIKE_TRACEPARENT, so the run's API calls as its identity join it. The root span ends with the run.
+	keys := telemetry.ParseWorkflowID("run/" + req.Key)
+	keys.Run = req.Name
+	runCtx, runSpan := telemetry.Tracer().Start(ctx, "agent.run", trace.WithNewRoot(),
+		trace.WithLinks(trace.Link{SpanContext: trace.SpanContextFromContext(ctx), Attributes: []attribute.KeyValue{attribute.String("link.kind", "launched_by")}}),
+		trace.WithAttributes(append(keys.Attrs(), attribute.String("agent.profile", string(req.Profile)))...))
+	defer runSpan.End()
+	_, launchSpan := telemetry.Tracer().Start(ctx, "launch", trace.WithAttributes(keys.Attrs()...))
+	launchSpan.SetAttributes(attribute.String("agent.run_trace", trace.SpanContextFromContext(runCtx).TraceID().String()))
+	defer launchSpan.End()
 	st, _ := a.Launcher.Status(ctx, req.Name)
 	if !st.Known {
-		spec := launcher.Spec{Name: req.Name, Repo: req.Repo, RunKey: req.Key, Reason: "spike: " + req.Key, Brief: brief(req), Harness: "claude", Effort: "medium"}
+		spec := launcher.Spec{Name: req.Name, Repo: req.Repo, RunKey: req.Key, Reason: "spike: " + req.Key, Traceparent: telemetry.Inject(runCtx), Brief: brief(req), Harness: "claude", Effort: "medium"}
 		switch req.Profile {
 		case wf.ProfileReview:
 			// Never the maker's model: the maker is Sonnet, the reviewer is Opus, and the account is picked per run.
@@ -470,6 +498,7 @@ func (a *A) RunHarness(ctx context.Context, req wf.HarnessRequest) (wf.HarnessRe
 		}
 	}
 	rep.Launched = true
+	launchSpan.End()
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
 	for {
@@ -710,6 +739,7 @@ func (a *A) ReapDeadLeases(ctx context.Context, grace time.Duration) []string {
 			continue
 		}
 		if a.Leases.Free(l.RunKey, false) == nil {
+			telemetry.Count(ctx, "spike_lease_leak_total", "repo", a.Cfg.Repo)
 			freed = append(freed, l.RunKey)
 		}
 	}

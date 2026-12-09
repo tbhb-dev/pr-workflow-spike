@@ -90,3 +90,11 @@ It pauses the watcher (`deploy/pause`), restarts the edge and worker from the pr
 that build current, and demotes the broken build to a drainer. It needs only the state folder, the binaries and the
 `temporal` CLI. Afterwards: fix main (revert is a human choice), then `rm $SPIKE_STATE_DIR/deploy/pause`. Workflows
 pinned to the broken build keep running on its drainer; terminate them by hand if the build is unusable.
+
+## Telemetry (round 8)
+
+A file-backed OpenTelemetry Collector (contrib, pinned 0.166.0) receives OTLP on `127.0.0.1:4317/4318` and writes traces, metrics and logs as JSON lines, rotated (20 MB, 7 days, 10 backups), to `$SPIKE_STATE_DIR/otel/{traces,metrics,logs}/`. No other exporter and nothing beyond localhost. Contract: [telemetry/CONTRACT.md](telemetry/CONTRACT.md).
+
+- Native: `native/otel.sh install|start|stop|status` (the release binary and its checksum come from the collector's GitHub release; `install` is the one network step). Stop with SIGTERM so the batch flushes.
+- Compose: the `otelcol` service, named volume `otel-data` (`/data`), ports published on the host loopback only; `edge` and `worker` export to `http://otelcol:4318`. Validated with `docker compose config` only; not brought up.
+- Exports carry host-identifying attributes; they never go in the repo.

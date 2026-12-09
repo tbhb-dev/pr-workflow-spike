@@ -14,7 +14,10 @@ import (
 	"syscall"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"go.temporal.io/sdk/client"
+	tlog "go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
@@ -30,6 +33,7 @@ import (
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/redeliver"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/router"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/runid"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/telemetry"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/ui"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/webhook"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
@@ -86,9 +90,19 @@ func newGitHubApp(ctx context.Context, cfg *config.Config, o ghclient.Options, o
 	return ghclient.New(o)
 }
 
+// tel is the process's telemetry; nil (a no-op) until serve starts it.
+var tel *telemetry.T
+
+func telLogger() *slog.Logger {
+	if tel != nil && tel.Logger != nil {
+		return tel.Logger
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, nil))
+}
+
 func dialTemporal(ctx context.Context, cfg *config.Config) (client.Client, error) {
 	for {
-		c, err := client.Dial(client.Options{HostPort: cfg.TemporalAddress, Namespace: cfg.Namespace})
+		c, err := client.Dial(tel.ClientOptions(client.Options{HostPort: cfg.TemporalAddress, Namespace: cfg.Namespace, Logger: tlog.NewStructuredLogger(telLogger())}))
 		if err == nil {
 			return c, nil
 		}
@@ -106,6 +120,16 @@ func serve(ctx context.Context, args []string) error {
 		return err
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil)).With("instance", cfg.Instance)
+	var terr error
+	if tel, terr = telemetry.Init(ctx, cfg.Instance, cfg.BuildID, log); terr != nil {
+		log.Warn("telemetry did not start; running without it", "error", terr)
+	}
+	log = telLogger().With("instance", cfg.Instance)
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		tel.Shutdown(sctx) // flush spans, metrics and logs on exit
+	}()
 	bus, err := events.Connect(ctx, cfg.NATSURL)
 	if err != nil {
 		return fmt.Errorf("nats: %w", err)
@@ -173,7 +197,21 @@ func serve(ctx context.Context, args []string) error {
 			r := &router.Router{TC: tc, T: cfg.T, Hosts: cfg.AgentHosts, Class: cfg.Class, RunCap: cfg.RunCap}
 			go func() {
 				errc <- bus.Consume(ctx, cfg.Instance, 45*time.Second, func(c context.Context, ev wf.Event, seq, n uint64) (string, error) {
+					c, span := telemetry.Tracer().Start(telemetry.Extract(c, ev.Traceparent), "route", trace.WithAttributes(
+						append(telemetry.Keys{Repo: ev.Repo, PR: ev.PR, Issue: ev.Issue, Head: ev.HeadSHA}.Attrs(), attribute.String("github.event", ev.Event))...))
 					act, err := r.Handle(c, ev)
+					res := "started"
+					switch {
+					case err != nil:
+						res = "error"
+					case strings.HasPrefix(act, "signal"), strings.HasPrefix(act, "cancel"), strings.HasPrefix(act, "already"):
+						res = "signaled"
+					case strings.HasPrefix(act, "no workflow"), strings.HasPrefix(act, "no intake"), act == "ignored":
+						res = "dropped"
+					}
+					span.SetAttributes(attribute.String("route.action", act), attribute.String("route.result", res))
+					telemetry.Count(c, "spike_route_total", "result", res)
+					span.End()
 					log.Info("event", "delivery", ev.DeliveryID, "event", ev.Event, "action", act, "deliveries", n, "err", err)
 					if d, e := time.ParseDuration(os.Getenv("SPIKE_HANDLER_DELAY")); e == nil && err == nil {
 						time.Sleep(d) // test hook: a window between "routed" and "acked" for the kill test

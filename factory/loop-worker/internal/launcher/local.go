@@ -340,6 +340,9 @@ echo $? > %q.tmp && mv %q.tmp %q
 		}
 		mintedRun = s.Name
 		runEnv = append(runEnv, "SPIKE_SERVICE_URL="+l.Service, "SPIKE_RUN_ID="+rec.ID, "SPIKE_RUN_TOKEN="+bearer)
+		if s.Traceparent != "" {
+			runEnv = append(runEnv, "SPIKE_TRACEPARENT="+s.Traceparent)
+		}
 	}
 	cmd := exec.Command("/bin/bash", sp)
 	cmd.Dir, cmd.Env = wt, runEnv

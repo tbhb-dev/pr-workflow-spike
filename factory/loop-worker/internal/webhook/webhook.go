@@ -10,6 +10,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/telemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"io"
 	"net/http"
 	"regexp"
@@ -56,6 +59,13 @@ func Handler(secret []byte, repo string, p Publisher) http.Handler {
 			return
 		}
 		d.Action, d.Repo, d.PR = ev.Action, ev.Repo, ev.PR
+		// A trace is one event-driven step: it starts here, and the traceparent rides on the event to the router.
+		ctx, span := telemetry.Tracer().Start(r.Context(), "webhook.receive", trace.WithNewRoot(), trace.WithAttributes(
+			attribute.String("github.event", ev.Event), attribute.String("github.action", ev.Action),
+			attribute.String("spike.delivery", d.ID)), trace.WithAttributes(telemetry.Keys{Repo: ev.Repo, PR: ev.PR, Issue: ev.Issue, Head: ev.HeadSHA}.Attrs()...))
+		defer span.End()
+		telemetry.Count(ctx, "spike_webhook_total", "event", ev.Event, "action", ev.Action)
+		ev.Traceparent = telemetry.Inject(ctx)
 		if ev.Repo != repo {
 			d.Note = "other repo"
 			p.RecordDelivery(d)
