@@ -3,6 +3,8 @@
 
 # Standards
 
+These standards cover how source files, tests, packages and agent branches are written and organized in this spike.
+
 The spike mirrors tbhbdev's `docs/standards` in one page.
 
 - Every source file starts with the SPDX header.
