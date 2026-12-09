@@ -43,6 +43,7 @@ type PR struct {
 	Title, Body      string
 	Labels           []string
 	NodeID           string
+	MergeSHA         string // merge_commit_sha: on main once the PR is merged
 
 	// From GraphQL (GetPR only).
 	ReviewDecision   string // APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED or ""
@@ -60,6 +61,7 @@ type restPR struct {
 	Title          string                    `json:"title"`
 	Body           string                    `json:"body"`
 	NodeID         string                    `json:"node_id"`
+	MergeCommitSHA string                    `json:"merge_commit_sha"`
 	Head           struct{ SHA, Ref string } `json:"head"`
 	Base           struct{ SHA, Ref string } `json:"base"`
 	Labels         []struct{ Name string }   `json:"labels"`
@@ -68,7 +70,7 @@ type restPR struct {
 func (r restPR) pr() PR {
 	p := PR{Number: r.Number, State: r.State, Draft: r.Draft, Merged: r.Merged, Mergeable: r.Mergeable,
 		MergeableState: r.MergeableState, HeadSHA: r.Head.SHA, HeadRef: r.Head.Ref, BaseSHA: r.Base.SHA,
-		BaseRef: r.Base.Ref, Title: r.Title, Body: r.Body, NodeID: r.NodeID}
+		BaseRef: r.Base.Ref, Title: r.Title, Body: r.Body, NodeID: r.NodeID, MergeSHA: r.MergeCommitSHA}
 	for _, l := range r.Labels {
 		p.Labels = append(p.Labels, l.Name)
 	}

@@ -46,3 +46,11 @@ func TestSignalPR(t *testing.T) {
 		})
 	}
 }
+
+func TestClosedIssue(t *testing.T) {
+	for body, want := range map[string]int{"Closes #34": 34, "fixes #5 and more": 5, "no link": 0, "": 0} {
+		if got := closedIssue(body); got != want {
+			t.Errorf("closedIssue(%q) = %d, want %d", body, got, want)
+		}
+	}
+}

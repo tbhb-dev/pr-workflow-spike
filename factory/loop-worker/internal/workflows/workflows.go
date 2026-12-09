@@ -276,6 +276,9 @@ func PR(ctx workflow.Context, in PRInput) error {
 		if st.Merged || !st.Open {
 			view.Stage = map[bool]string{true: "merged", false: "closed"}[st.Merged]
 			setStage(ctx, view.Stage)
+			if st.Merged && workflow.GetVersion(ctx, "main-step", workflow.DefaultVersion, 1) >= 1 {
+				return mainStep(ctx, in, &view, st, drain, waitFor)
+			}
 			return nil
 		}
 		if st.HeadSHA != lastHead {
@@ -453,6 +456,52 @@ func PR(ctx workflow.Context, in PRInput) error {
 			delete(verdictAt, st.HeadSHA) // the verdict alone was not an approval GitHub accepts: review again
 			waitFor(in.T.Reconcile)
 		}
+	}
+}
+
+// mainStep follows a merged PR to main: it waits up to T.MainWait for the check runs on the merge commit.
+// Green closes the linked issue and ends in "done". A red main ends in "main-red" and a timeout in
+// "main-unknown"; both are recorded and neither closes anything. It never reverts: fixing forward is a person's call.
+func mainStep(ctx workflow.Context, in PRInput, view *PRView, st wf.PRState, drain func(), waitFor func(time.Duration)) error {
+	end := func(stage, why string) error {
+		view.Stage = stage
+		setStage(ctx, stage)
+		view.Reactions = append(view.Reactions, why)
+		view.LastError = why
+		_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActComment, in.Repo, in.PR, why).Get(ctx, nil)
+		return nil
+	}
+	view.Stage = "main"
+	setStage(ctx, view.Stage)
+	deadline := workflow.Now(ctx).Add(in.T.MainWait)
+	for {
+		drain()
+		var ci string
+		if err := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActReadMain, in.Repo, st.MergeSHA).Get(ctx, &ci); err != nil {
+			return err
+		}
+		switch ci {
+		case "success":
+			if st.Issue > 0 {
+				if err := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActCloseIssue, in.Repo, st.Issue).Get(ctx, nil); err != nil {
+					return err
+				}
+			}
+			view.Stage = "done"
+			setStage(ctx, view.Stage)
+			return nil
+		case "failure":
+			return end("main-red", "main is red on "+st.MergeSHA+"; fix forward, nothing was reverted")
+		}
+		if !workflow.Now(ctx).Before(deadline) {
+			return end("main-unknown", "no green result from main's runs on "+st.MergeSHA+" within "+in.T.MainWait.String()+" (last state: "+ci+")")
+		}
+		// A run event wakes this early; the timer is the fallback read.
+		wait := deadline.Sub(workflow.Now(ctx))
+		if in.T.Reconcile < wait {
+			wait = in.T.Reconcile
+		}
+		waitFor(wait)
 	}
 }
 

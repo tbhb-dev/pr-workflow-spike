@@ -25,6 +25,8 @@ const (
 	ActRecordApply = "RecordApplied"
 	ActReadIssue   = "ReadIssue"
 	ActOpenPR      = "OpenPR"
+	ActReadMain    = "ReadMain"
+	ActCloseIssue  = "CloseIssue"
 	// Intake and liveness.
 	ActEnsureAdmission = "EnsureAdmission"
 	ActAlive           = "AliveWorkflows"
@@ -80,6 +82,8 @@ type PRState struct {
 	ApprovedAtHead bool // an APPROVED review whose commit is the head
 	BlockedAtHead  bool // a CHANGES_REQUESTED review whose commit is the head
 	InQueue        bool
+	MergeSHA       string // the merge commit on main, once merged
+	Issue          int    // the issue the PR body closes ("Closes #N"), or 0
 	CI             string // none, pending, success, failure
 	FailedSummary  string
 }

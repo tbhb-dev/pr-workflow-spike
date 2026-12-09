@@ -31,6 +31,7 @@ type Timeouts struct {
 	RunDeadline          time.Duration // profile time limit plus the grace
 	Refusal              time.Duration // K: 5 min after a refused reservation
 	Liveness             time.Duration // F24: how often reservations and leases are checked against their workflows
+	MainWait             time.Duration // P: 20 min for main's runs on the merge commit
 }
 
 // Config is everything one service instance needs.
@@ -163,6 +164,7 @@ func Parse(args []string) (*Config, error) {
 		RunDeadline:          dur("RUN_DEADLINE", 90*time.Minute),
 		Refusal:              dur("REFUSAL", 5*time.Minute),
 		Liveness:             dur("LIVENESS", 30*time.Second),
+		MainWait:             dur("MAIN_WAIT", 20*time.Minute),
 	}
 	if c.StateDir == "" {
 		return nil, fmt.Errorf("SPIKE_STATE_DIR is required")
