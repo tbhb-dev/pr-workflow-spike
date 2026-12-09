@@ -13,6 +13,7 @@ import (
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/config"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
@@ -81,7 +82,7 @@ func TestVerdictEndsReview(t *testing.T) {
 	}
 	env := newEnv(t, f)
 	reviews := 0
-	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(func(_ any, in RunWFInput) (wf.RunResult, error) {
+	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(func(_ workflow.Context, in RunWFInput) (wf.RunResult, error) {
 		if in.Run.Profile == wf.ProfileReview {
 			reviews++
 		}
@@ -215,5 +216,63 @@ func TestRunLaunchRefused(t *testing.T) {
 	}
 	if res.LaunchError != "bad request" || res.Launched || harness != 1 {
 		t.Fatalf("res=%+v harness calls=%d", res, harness)
+	}
+}
+
+func blockedPR(n int) wf.PRState {
+	st := green("h1")
+	st.BlockedAtHead = true
+	if n >= 3 {
+		st.Merged, st.Open = true, false
+	}
+	return st
+}
+
+// The changes-requested fix run gets the review text in its brief.
+func TestChangesRequestedBriefHasReview(t *testing.T) {
+	f := &fakeGH{read: blockedPR}
+	env := newEnv(t, f)
+	env.RegisterActivityWithOptions(func(context.Context, string, int, string) (string, error) {
+		return "rename Foo to Bar", nil
+	}, activity.RegisterOptions{Name: wf.ActReadReview})
+	var brief string
+	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(func(_ workflow.Context, in RunWFInput) (wf.RunResult, error) {
+		if in.Run.Profile == wf.ProfileFix {
+			brief = in.Run.Brief
+		}
+		return wf.RunResult{Launched: true, OK: true}, nil
+	})
+	env.ExecuteWorkflow(PR, prInput())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(brief, "rename Foo to Bar") {
+		t.Fatalf("brief: %q", brief)
+	}
+}
+
+// A review that cannot be read escalates instead of launching an empty fix.
+func TestUnreadableReviewLaunchesNoFix(t *testing.T) {
+	for name, fn := range map[string]func(context.Context, string, int, string) (string, error){
+		"empty": func(context.Context, string, int, string) (string, error) { return "", nil },
+		"error": func(context.Context, string, int, string) (string, error) {
+			return "", temporal.NewNonRetryableApplicationError("boom", "x", nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeGH{read: blockedPR}
+			env := newEnv(t, f)
+			env.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: wf.ActReadReview})
+			fixes := 0
+			env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(func(_ any, in RunWFInput) (wf.RunResult, error) {
+				fixes++
+				return wf.RunResult{Launched: true, OK: true}, nil
+			})
+			env.ExecuteWorkflow(PR, prInput())
+			err := env.GetWorkflowError()
+			if err == nil || !strings.Contains(err.Error(), "ReviewUnreadable") || fixes != 0 {
+				t.Fatalf("err=%v fixes=%d", err, fixes)
+			}
+		})
 	}
 }

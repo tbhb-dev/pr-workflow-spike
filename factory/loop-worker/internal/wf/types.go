@@ -21,6 +21,7 @@ const (
 	ActListOpenPRs        = "ListOpenPRs"
 	ActSignalPR           = "SignalPR"
 	ActComment            = "Comment"
+	ActReadReview         = "ReadReview"
 	ActPostReview         = "PostReview"
 	ActRecordApply        = "RecordApplied"
 	ActReadIssue          = "ReadIssue"

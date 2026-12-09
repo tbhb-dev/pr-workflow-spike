@@ -374,11 +374,24 @@ func PR(ctx workflow.Context, in PRInput) error {
 			if view.Fixes >= 3 {
 				return temporal.NewApplicationError("fix limit", "FixLimit")
 			}
+			brief := "A reviewer requested changes. Read the review on the pull request and address it."
+			if workflow.GetVersion(ctx, "review-brief", workflow.DefaultVersion, 1) >= 1 {
+				// A run cannot read GitHub, so the review text goes into the brief; no text, no fix run.
+				var body string
+				rerr := workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActReadReview, in.Repo, in.PR, st.HeadSHA).Get(ctx, &body)
+				if rerr != nil || body == "" {
+					view.Stage = "needs_human"
+					setStage(ctx, view.Stage)
+					view.LastError = "could not read the review that requested changes"
+					return temporal.NewApplicationError(view.LastError, "ReviewUnreadable")
+				}
+				brief = "A reviewer requested changes. The review:\n\n" + body
+			}
 			view.Fixes++
 			res, err := run(wf.RunInput{
 				Key: fmt.Sprintf("%s/%d/fix/%d-%s", in.Repo, in.PR, nextRun(), ep), Repo: in.Repo,
 				Profile: wf.ProfileFix, Branch: st.HeadRef,
-				Brief: "A reviewer requested changes. Read the review on the pull request and address it.",
+				Brief: brief,
 			})
 			if react {
 				if uerr := unlaunched(res, err, &view.Fixes); uerr != nil {

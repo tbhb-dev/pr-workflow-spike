@@ -99,6 +99,31 @@ func (a *A) ReadPR(ctx context.Context, repo string, n int) (wf.PRState, error) 
 	return st, nil
 }
 
+// maxReviewBrief bounds the review text that goes into a fix brief.
+const maxReviewBrief = 6000
+
+// ReadReview returns the body of the latest CHANGES_REQUESTED review at head, cut to maxReviewBrief
+// characters. A run has no GitHub access, so the brief has to carry the text.
+func (a *A) ReadReview(ctx context.Context, repo string, n int, head string) (string, error) {
+	revs, err := a.GH.Reviews(ctx, repo, n)
+	if err != nil {
+		return "", err
+	}
+	return latestReviewBody(revs, head), nil
+}
+
+func latestReviewBody(revs []ghclient.Review, head string) string {
+	for i := len(revs) - 1; i >= 0; i-- {
+		if r := revs[i]; r.State == "CHANGES_REQUESTED" && r.CommitID == head && strings.TrimSpace(r.Body) != "" {
+			if rs := []rune(r.Body); len(rs) > maxReviewBrief {
+				return string(rs[:maxReviewBrief])
+			}
+			return r.Body
+		}
+	}
+	return ""
+}
+
 // failureText pulls the output summary of failed check runs. It is advisory text for the fix brief.
 func (a *A) failureText(ctx context.Context, repo, sha string) string {
 	v, err := a.GH.REST(ctx, "GET", "/repos/"+repo+"/commits/"+sha+"/check-runs?per_page=100", nil)
