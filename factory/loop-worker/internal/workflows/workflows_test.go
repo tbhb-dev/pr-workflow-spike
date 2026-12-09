@@ -217,3 +217,42 @@ func TestRunLaunchRefused(t *testing.T) {
 		t.Fatalf("res=%+v harness calls=%d", res, harness)
 	}
 }
+
+// A push to the PR's base runs the local mergeability check and shows its answer; a push to another branch does not.
+func TestPushToBaseChecksMergeability(t *testing.T) {
+	for _, c := range []struct {
+		branch string
+		want   int
+	}{{"main", 1}, {"other", 0}} {
+		t.Run(c.branch, func(t *testing.T) {
+			f := &fakeGH{}
+			f.read = func(n int) wf.PRState {
+				st := green("h1")
+				st.CI, st.BaseRef = "pending", "main"
+				return st
+			}
+			env := newEnv(t, f)
+			checks := 0
+			env.RegisterActivityWithOptions(func(_ context.Context, r wf.MergeCheckRequest) (wf.MergeCheck, error) {
+				checks++
+				if r.BaseRef != "main" || r.HeadSHA != "h1" {
+					t.Errorf("request %+v", r)
+				}
+				return wf.MergeCheck{Conflict: true, Files: []string{"a.txt"}}, nil
+			}, activity.RegisterOptions{Name: wf.ActCheckMergeable})
+			var pv PRView
+			env.RegisterDelayedCallback(func() {
+				env.SignalWorkflow(wf.SigEvent, wf.Event{DeliveryID: "d1", Event: "push", Repo: "o/r", Branch: c.branch})
+			}, time.Minute)
+			env.RegisterDelayedCallback(func() { pv = view(t, env) }, 2*time.Minute)
+			env.RegisterDelayedCallback(func() { env.CancelWorkflow() }, 3*time.Minute)
+			env.ExecuteWorkflow(PR, prInput())
+			if checks != c.want {
+				t.Fatalf("checks = %d, want %d", checks, c.want)
+			}
+			if (pv.Merge != nil) != (c.want == 1) || (c.want == 1 && (!pv.Merge.Conflict || len(pv.Merge.Files) != 1)) {
+				t.Fatalf("view merge = %+v", pv.Merge)
+			}
+		})
+	}
+}
