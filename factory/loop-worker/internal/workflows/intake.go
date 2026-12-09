@@ -294,7 +294,11 @@ func Admission(ctx workflow.Context, in AdmitInput) error {
 				for _, a := range alive {
 					live[a] = true
 				}
-				for id, i := range ids {
+				// Sorted key order: the body only filters local state today, so any order is safe, but a
+				// command added here later must not depend on Go's random map order (replay rule, README).
+				sort.Strings(all)
+				for _, id := range all {
+					i := ids[id]
 					if !live[id] {
 						dequeue(i)
 						running = remove(running, i)
