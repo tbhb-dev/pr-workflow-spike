@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+common --repo_env=DO_NOT_TRACK=1
+common --symlink_prefix=.bazel-
+common --enable_platform_specific_config
+test --test_timeout=60,180,300,900
+test --test_output=errors
+# CI reads only test results.
+common:ci --remote_download_outputs=minimal
+common:ci --color=yes
+startup --max_idle_secs=900
+try-import %workspace%/.bazelrc.user
