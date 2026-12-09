@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
@@ -42,15 +43,16 @@ type Queues struct {
 
 // Input of the long-lived workflows. T carries the timeouts so replays see the same values.
 type PRInput struct {
-	Repo    string
-	PR      int
-	T       config.Timeouts
-	Hosts   []string
-	Class   string
-	Seen    []string // delivery IDs already applied, carried across continue-as-new
-	Fixes   int
-	Bases   int
-	Reviews int
+	Repo     string
+	PR       int
+	T        config.Timeouts
+	Hosts    []string
+	Class    string
+	Seen     []string // delivery IDs already applied, carried across continue-as-new
+	Fixes    int
+	Bases    int
+	Reviews  int
+	Requeues int
 }
 
 type BuildInput struct {
@@ -70,6 +72,7 @@ type PRView struct {
 	Fixes    int
 	Bases    int
 	Reviews  int
+	Requeues int // merge-queue ejections for failed checks handled since the head last changed
 	Applied  []string
 	Children []string
 	Agent    []wf.AgentSignal // the last maxAgent reports from agent runs
@@ -90,7 +93,20 @@ const (
 	quotaRetry     = 2 * time.Minute
 	maxQuotaEvents = 5
 	maxUnlaunched  = 10
+	maxRequeues    = 3 // merge-group failures handled before the PR goes to an operator
 )
+
+// ejectedForChecks reports whether a dequeued reason says the merge group's checks failed. The exact value GitHub
+// sends has not been checked against a captured payload, so this accepts the enum spelling (CI_FAILURE) and the
+// prose ones ("failed checks", "failed status checks"); an unrecognised reason is ignored.
+func ejectedForChecks(reason string) bool {
+	r := strings.ToLower(strings.ReplaceAll(reason, "_", " "))
+	return r == "ci failure" || strings.Contains(r, "failed checks") || strings.Contains(r, "failed status checks")
+}
+
+// mergeGroupRunWait bounds how long a check-failure ejection waits for the merge group's failed workflow_run,
+// which can be delivered after the dequeued event.
+const mergeGroupRunWait = 2 * time.Minute
 
 const maxAgent = 20
 
@@ -132,7 +148,7 @@ func remember(seen []string, id string) ([]string, bool) {
 // PR is the PR parent. One per pull request; it owns the order: CI, fix, review, base merge, merge.
 func PR(ctx workflow.Context, in PRInput) error {
 	log := workflow.GetLogger(ctx)
-	view := PRView{Stage: "start", Fixes: in.Fixes, Bases: in.Bases, Reviews: in.Reviews}
+	view := PRView{Stage: "start", Fixes: in.Fixes, Bases: in.Bases, Reviews: in.Reviews, Requeues: in.Requeues}
 	// Run keys carry this incarnation tag, so a PR workflow restarted by hand never attaches to the finished runs of an earlier one (launch names are stable per key).
 	ep := workflow.GetInfo(ctx).WorkflowExecution.RunID[:6]
 	if err := workflow.SetQueryHandler(ctx, wf.QueryState, func() (PRView, error) { return view, nil }); err != nil {
@@ -168,6 +184,28 @@ func PR(ctx workflow.Context, in PRInput) error {
 		})
 	}
 
+	// mq: a dequeued PR is classified, not re-enqueued blindly, and `behind` alone is not a reason to merge the base.
+	mq := workflow.GetVersion(ctx, "merge-queue-ejection", workflow.DefaultVersion, 1) >= 1
+	var ejected bool // a dequeued delivery has not been handled yet
+	var ejectReason string
+	// A queue ref names one PR (pr-N); with grouped merges, failures of the other PRs in the group are attributed
+	// to the PR in the ref, or missed.
+	var mergeGroupRun int64 // the last failed workflow run on a merge-group (queue) ref
+	observe := func(e wf.Event) {
+		if !mq {
+			return
+		}
+		switch {
+		case e.Event == "pull_request" && e.Action == "dequeued":
+			ejected, ejectReason = true, e.Reason
+		case e.Event == "pull_request" && e.Action == "enqueued":
+			mergeGroupRun = 0 // a run seen before this enqueue belongs to an earlier merge group
+		case e.Event == "workflow_run" && e.RunID > 0 && strings.HasPrefix(e.Branch, "gh-readonly-queue/") &&
+			(e.Conclusion == "failure" || e.Conclusion == "timed_out"):
+			mergeGroupRun = e.RunID
+		}
+	}
+
 	wake := workflow.GetSignalChannel(ctx, wf.SigEvent)
 	seen := in.Seen
 	pending := 0
@@ -182,6 +220,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 			seen, dup = remember(seen, e.DeliveryID)
 			if !dup {
 				pending++
+				observe(e)
 				if e.Event == "push" {
 					pushed = e.Branch
 				}
@@ -204,6 +243,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 			seen, dup = remember(seen, e.DeliveryID)
 			if !dup {
 				pending++
+				observe(e)
 				if e.Event == "push" {
 					pushed = e.Branch
 				}
@@ -264,6 +304,24 @@ func PR(ctx workflow.Context, in PRInput) error {
 		}
 		return nil
 	}
+	// escalate hands the PR to an operator (a comment and the needs_operator stage; the workflow does not
+	// fail) and parks until the head moves or the PR leaves.
+	escalate := func(msg, head string) error {
+		view.Stage = "needs_operator"
+		setStage(ctx, view.Stage)
+		_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActComment, in.Repo, in.PR, msg).Get(ctx, nil)
+		for {
+			waitFor(24 * time.Hour)
+			st, err := read()
+			if err != nil {
+				return err
+			}
+			if st.HeadSHA != head || !st.Open || st.Merged || st.InQueue {
+				view.Requeues = 0
+				return nil
+			}
+		}
+	}
 	verdictAt := map[string]string{} // head SHA -> verdict kind from an agent run
 	noteAt := map[string]string{}    // head SHA -> the review run's own note, the fix brief when GitHub holds no CHANGES_REQUESTED body
 
@@ -275,7 +333,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 		drain()
 		pending = 0
 		if workflow.GetInfo(ctx).GetContinueAsNewSuggested() || rounds > 300 {
-			in.Seen, in.Fixes, in.Bases, in.Reviews = seen, view.Fixes, view.Bases, view.Reviews
+			in.Seen, in.Fixes, in.Bases, in.Reviews, in.Requeues = seen, view.Fixes, view.Bases, view.Reviews, view.Requeues
 			return workflow.NewContinueAsNewError(ctx, PR, in)
 		}
 		rounds++
@@ -308,6 +366,9 @@ func PR(ctx workflow.Context, in PRInput) error {
 			}
 		}
 		if st.HeadSHA != lastHead {
+			if mq && lastHead != "" {
+				view.Requeues = 0 // a new head is a new try at the queue
+			}
 			lastHead = st.HeadSHA
 			view.Head = st.HeadSHA
 			ciDeadline = workflow.Now(ctx).Add(in.T.CIWait)
@@ -329,8 +390,65 @@ func PR(ctx workflow.Context, in PRInput) error {
 			queuedAt = time.Time{} // it left the queue without merging: look again from the top
 		}
 
-		// A base that moved under us: merge it in before spending a review on a stale head.
-		if st.MergeableState == "dirty" || st.MergeableState == "behind" {
+		// The PR left the merge queue because the merge group's checks failed: classify the failure; a flake
+		// falls through to be enqueued again, anything else gets a fix run and a fresh review. A cap
+		// on this hands the PR to an operator.
+		if mq && ejected {
+			ejected = false
+			if ejectedForChecks(ejectReason) {
+				if view.Requeues >= maxRequeues {
+					if err := escalate(fmt.Sprintf("The merge queue ejected this pull request %d times for failed checks; handing it to an operator.", view.Requeues), st.HeadSHA); err != nil {
+						return err
+					}
+					continue
+				}
+				for waited := time.Duration(0); mergeGroupRun == 0 && waited < mergeGroupRunWait; waited += 10 * time.Second {
+					waitFor(10 * time.Second)
+				}
+				view.Requeues++
+				view.Stage = "classify"
+				setStage(ctx, view.Stage)
+				var jobs []wf.JobClass
+				var cerr error
+				if mergeGroupRun > 0 {
+					cerr = workflow.ExecuteActivity(act(ctx, "loops-github", 5*time.Minute, 0, 3), wf.ActClassifyFailedJobs, in.Repo, mergeGroupRun).Get(ctx, &jobs)
+				}
+				flake, detail := mergeGroupRun > 0 && cerr == nil && len(jobs) > 0, ""
+				for _, j := range jobs {
+					flake = flake && j.Rerunnable
+					detail += fmt.Sprintf("- %s: %s (%s)\n", j.Job, j.Class, j.Evidence)
+				}
+				note(fmt.Sprintf("merge group failed (run %d): flake=%t", mergeGroupRun, flake))
+				mergeGroupRun = 0
+				if !flake {
+					// Deterministic (or unknown): fix on the PR branch against main, then review the new head.
+					if view.Fixes >= 3 {
+						if err := escalate("The fix limit (3) was reached after a merge-group failure; handing this pull request to an operator.", st.HeadSHA); err != nil {
+							return err
+						}
+						continue
+					}
+					view.Fixes++
+					view.Stage = "fix"
+					setStage(ctx, view.Stage)
+					res, err := run(wf.RunInput{
+						Key: fmt.Sprintf("%s/%d/fix/%d-%s", in.Repo, in.PR, nextRun(), ep), Repo: in.Repo,
+						Profile: wf.ProfileFix, Branch: st.HeadRef,
+						Brief: "The merge queue's checks failed on this branch merged with main, though its own checks passed. Merge origin/main into the branch, reproduce the failure, fix it and push. Failing jobs:\n" + detail,
+					})
+					if uerr := unlaunched(res, err, &view.Fixes); uerr != nil {
+						return uerr
+					}
+					delete(verdictAt, st.HeadSHA) // the new head needs a fresh review
+					waitFor(30 * time.Second)
+					continue
+				}
+			}
+		}
+
+		// A base that moved under us: merge it in before spending a review on a stale head. `behind` alone is
+		// not a conflict: the merge queue tests the merge itself.
+		if st.MergeableState == "dirty" || (!mq && st.MergeableState == "behind") {
 			if view.Bases >= 3 {
 				return temporal.NewApplicationError("base merge limit", "BaseMergeLimit")
 			}

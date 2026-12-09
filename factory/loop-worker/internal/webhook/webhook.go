@@ -101,6 +101,7 @@ var queueRef = regexp.MustCompile(`/pr-(\d+)-`)
 
 type payload struct {
 	Action     string `json:"action"`
+	Reason     string `json:"reason"` // pull_request dequeued: why the PR left the merge queue
 	Number     int    `json:"number"`
 	Repository struct {
 		FullName string `json:"full_name"`
@@ -125,17 +126,24 @@ type payload struct {
 	CheckSuite *struct {
 		HeadSHA      string `json:"head_sha"`
 		HeadBranch   string `json:"head_branch"`
+		Conclusion   string `json:"conclusion"`
 		PullRequests []struct {
 			Number int `json:"number"`
 		} `json:"pull_requests"`
 	} `json:"check_suite"`
 	CheckRun *struct {
 		HeadSHA      string `json:"head_sha"`
+		Conclusion   string `json:"conclusion"`
 		PullRequests []struct {
 			Number int `json:"number"`
 		} `json:"pull_requests"`
+		CheckSuite struct {
+			HeadBranch string `json:"head_branch"`
+		} `json:"check_suite"`
 	} `json:"check_run"`
 	WorkflowRun *struct {
+		ID           int64  `json:"id"`
+		Conclusion   string `json:"conclusion"`
 		HeadSHA      string `json:"head_sha"`
 		HeadBranch   string `json:"head_branch"`
 		PullRequests []struct {
@@ -165,20 +173,39 @@ func Reduce(id, event string, body []byte) (wf.Event, error) {
 		}
 		return 0
 	}
+	// A merge group's checks run on the queue ref, which carries no pull request: the ref names it.
+	queuePR := func(ref string) int {
+		if m := queueRef.FindStringSubmatch(ref); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			return n
+		}
+		return 0
+	}
 	switch {
 	case p.PullRequest != nil:
-		ev.PR, ev.HeadSHA, ev.Branch = p.PullRequest.Number, p.PullRequest.Head.SHA, p.PullRequest.Head.Ref
+		ev.PR, ev.HeadSHA, ev.Branch, ev.Reason = p.PullRequest.Number, p.PullRequest.Head.SHA, p.PullRequest.Head.Ref, p.Reason
 	case p.CheckSuite != nil:
-		ev.PR, ev.HeadSHA, ev.Branch = first(p.CheckSuite.PullRequests), p.CheckSuite.HeadSHA, p.CheckSuite.HeadBranch
+		ev.PR, ev.HeadSHA, ev.Branch, ev.Conclusion = first(p.CheckSuite.PullRequests), p.CheckSuite.HeadSHA, p.CheckSuite.HeadBranch, p.CheckSuite.Conclusion
+		if ev.PR == 0 {
+			ev.PR = queuePR(ev.Branch)
+		}
 	case p.CheckRun != nil:
-		ev.PR, ev.HeadSHA = first(p.CheckRun.PullRequests), p.CheckRun.HeadSHA
+		ev.PR, ev.HeadSHA, ev.Conclusion = first(p.CheckRun.PullRequests), p.CheckRun.HeadSHA, p.CheckRun.Conclusion
+		if ev.PR == 0 {
+			ev.PR = queuePR(p.CheckRun.CheckSuite.HeadBranch)
+			if ev.PR > 0 {
+				ev.Branch = p.CheckRun.CheckSuite.HeadBranch
+			}
+		}
 	case p.WorkflowRun != nil:
 		ev.PR, ev.HeadSHA, ev.Branch = first(p.WorkflowRun.PullRequests), p.WorkflowRun.HeadSHA, p.WorkflowRun.HeadBranch
-	case p.MergeGroup != nil:
-		ev.HeadSHA = p.MergeGroup.HeadSHA
-		if m := queueRef.FindStringSubmatch(p.MergeGroup.HeadRef); m != nil {
-			ev.PR, _ = strconv.Atoi(m[1])
+		ev.Conclusion, ev.RunID = p.WorkflowRun.Conclusion, p.WorkflowRun.ID
+		if ev.PR == 0 {
+			ev.PR = queuePR(ev.Branch)
 		}
+	case p.MergeGroup != nil:
+		ev.HeadSHA, ev.Branch, ev.Reason = p.MergeGroup.HeadSHA, p.MergeGroup.HeadRef, p.Reason
+		ev.PR = queuePR(p.MergeGroup.HeadRef)
 	case p.Issue != nil && p.Issue.PullRequest == nil:
 		ev.Issue = p.Issue.Number
 		for _, l := range p.Issue.Labels {
