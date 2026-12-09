@@ -3,6 +3,8 @@
 
 # FAQ
 
+This FAQ answers common questions about how agents work on branches in this spike.
+
 ## Why do agent branches start with `agent/`?
 
 The prefix tells the preflight check that an agent made the branch, so it can apply the stricter rules that agents must follow.
