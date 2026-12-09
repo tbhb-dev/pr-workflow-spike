@@ -88,7 +88,7 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 <table><tr><th>Workflow</th><th>Type</th><th>Status</th><th>Stage</th><th>PR</th><th>Started</th></tr>
 {{range .PRs}}{{template "wfrow" (dict .Parent "")}}{{range .Children}}{{template "wfrow" (dict . "child")}}{{end}}
 {{else}}<tr><td colspan="6" class="muted">none</td></tr>{{end}}</table>
-<h2>Build, router and cap</h2>
+<h2>Intake, admission, build, router and cap</h2>
 <table><tr><th>Workflow</th><th>Type</th><th>Status</th><th>Stage</th><th>PR</th><th>Started</th></tr>
 {{range .Other}}{{template "wfrow" (dict . "")}}{{else}}<tr><td colspan="6" class="muted">none</td></tr>{{end}}</table>
 {{template "foot"}}{{end}}
@@ -213,7 +213,7 @@ func (s *server) index(w http.ResponseWriter, r *http.Request) {
 		g.Children = kids
 		data.PRs = append(data.PRs, g)
 	}
-	for _, prefix := range []string{"build/", "repo/", "cap/"} {
+	for _, prefix := range []string{"intake/", "admit/", "build/", "repo/", "cap/"} {
 		rows, err := s.d.Visibility.List(ctx, "WorkflowId STARTS_WITH '"+prefix+"'")
 		if err != nil {
 			data.Err = "listing " + prefix + " workflows: " + err.Error()

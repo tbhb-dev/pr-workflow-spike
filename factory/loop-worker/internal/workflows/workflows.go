@@ -665,6 +665,9 @@ func Build(ctx workflow.Context, in BuildInput) (wf.RunResult, error) {
 			Run: wf.RunInput{Key: key, Repo: in.Repo, Profile: wf.ProfileBuild, Brief: brief, Issue: in.Issue},
 			T:   in.T, Hosts: in.Hosts, Class: in.Class,
 		}).Get(ctx, &res); err != nil {
+			if ctx.Err() != nil { // the issue stopped being Ready: do not start another attempt
+				return res, ctx.Err()
+			}
 			last = err
 			continue
 		}
@@ -698,9 +701,10 @@ func Probe(ctx workflow.Context, in RunWFInput) (wf.RunResult, error) {
 
 // CapInput is the cap singleton's state; Held carries across continue-as-new.
 type CapInput struct {
-	Repo string
-	Max  int
-	Held []string
+	Repo  string
+	Max   int
+	Held  []string
+	Sweep time.Duration // how often held keys are checked against their run workflows (F24); 0 = never
 }
 
 // Cap is the cap singleton. Reserve is an Update: it blocks until a slot is free, then records the key.
@@ -731,6 +735,41 @@ func Cap(ctx workflow.Context, in CapInput) error {
 		return err
 	}
 	rel := workflow.GetSignalChannel(ctx, wf.SigReleaseSlot)
+	// F24: a reservation lives only as long as its run workflow. The run releases it in a defer, which a
+	// terminated run never reaches, so every Sweep the cap asks which held runs still live and drops the rest.
+	if in.Sweep > 0 {
+		workflow.Go(ctx, func(gctx workflow.Context) {
+			for {
+				if err := workflow.Sleep(gctx, in.Sweep); err != nil {
+					return
+				}
+				if len(held) == 0 {
+					continue
+				}
+				ids := make([]string, len(held))
+				asked := map[string]bool{}
+				for i, h := range held {
+					ids[i] = RunID(h)
+					asked[ids[i]] = true
+				}
+				var alive []string
+				if err := workflow.ExecuteActivity(act(gctx, "loops", time.Minute, 0, 3), wf.ActAlive, ids).Get(gctx, &alive); err != nil {
+					continue // cannot tell: keep everything
+				}
+				live := map[string]bool{}
+				for _, a := range alive {
+					live[a] = true
+				}
+				out := held[:0:0]
+				for _, h := range held {
+					if live[RunID(h)] || !asked[RunID(h)] { // a key reserved while we asked stays
+						out = append(out, h)
+					}
+				}
+				held = out
+			}
+		})
+	}
 	for n := 0; n < 500; n++ {
 		var k string
 		rel.Receive(ctx, &k)

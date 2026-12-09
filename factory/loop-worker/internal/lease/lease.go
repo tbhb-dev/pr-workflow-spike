@@ -295,3 +295,15 @@ func (t *Table) Reap(maxAge time.Duration, alive func(pid int) bool) []string {
 	})
 	return freed
 }
+
+// Keys lists the leases held, with their state and age, so a liveness check can ask Temporal about each.
+func (t *Table) Keys() []Lease {
+	var out []Lease
+	_ = t.with(func(d *file) error {
+		for _, l := range d.Leases {
+			out = append(out, l)
+		}
+		return nil
+	})
+	return out
+}

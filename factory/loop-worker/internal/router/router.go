@@ -24,10 +24,11 @@ import (
 
 // Router holds what a routing decision needs.
 type Router struct {
-	TC    client.Client
-	T     config.Timeouts
-	Hosts []string
-	Class string
+	TC     client.Client
+	T      config.Timeouts
+	Hosts  []string
+	Class  string
+	RunCap int // builds admitted at once
 }
 
 var lifecycle = map[string]bool{"opened": true, "reopened": true, "synchronize": true, "ready_for_review": true, "closed": true, "labeled": true}
@@ -42,8 +43,8 @@ func (r *Router) Handle(ctx context.Context, ev wf.Event) (string, error) {
 		if ev.PR > 0 && (ev.Event != "pull_request" || strings.HasPrefix(ev.Branch, "agent/")) {
 			return r.toPR(ctx, ev)
 		}
-	case ev.Event == "issues" && ev.Issue > 0 && ev.Branch == "spike" && (ev.Action == "opened" || ev.Action == "labeled"):
-		return r.build(ctx, ev)
+	case ev.Event == "issues" && ev.Issue > 0:
+		return r.issue(ctx, ev)
 	}
 	if repoLevel[ev.Event] {
 		return r.toRouter(ctx, ev)
@@ -78,19 +79,42 @@ func (r *Router) toRouter(ctx context.Context, ev wf.Event) (string, error) {
 	return "signal_with_start " + id, err
 }
 
-func (r *Router) build(ctx context.Context, ev wf.Event) (string, error) {
-	attempt := 1
-	if n, err := strconv.Atoi(os.Getenv("SPIKE_BUILD_ATTEMPT")); err == nil && n > 0 {
-		attempt = n // a rerun of a build the first attempt of which failed to publish
+// issue is the Intake trigger. An issue becoming Ready (opened or reopened with the label, or the label added)
+// starts or signals its Intake workflow; the label removed or the issue closed cancels it.
+func (r *Router) issue(ctx context.Context, ev wf.Event) (string, error) {
+	id := workflows.IntakeID(ev.Repo, ev.Issue)
+	ready := (ev.Action == "labeled" && ev.Label == wf.LabelReady) ||
+		((ev.Action == "opened" || ev.Action == "reopened") && ev.Branch == wf.LabelReady)
+	switch {
+	case ready:
+		attempt := 1
+		if n, err := strconv.Atoi(os.Getenv("SPIKE_BUILD_ATTEMPT")); err == nil && n > 0 {
+			attempt = n // a rerun of a build the first attempt of which failed to publish
+		}
+		in := workflows.IntakeInput{Repo: ev.Repo, Issue: ev.Issue, Attempt: attempt, T: r.T, Hosts: r.Hosts, Class: r.Class, Max: r.RunCap}
+		// A second Ready event while the Intake runs is a no-op (the same ID is not started twice); one after it
+		// ended starts a new Intake.
+		_, err := r.TC.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+			ID: id, TaskQueue: "loops", WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE,
+		}, workflows.Intake, in)
+		var started *serviceerror.WorkflowExecutionAlreadyStarted
+		if errors.As(err, &started) {
+			return "already started " + id, nil
+		}
+		return "start " + id, err
+	case (ev.Action == "unlabeled" && ev.Label == wf.LabelReady) || ev.Action == "closed":
+		reason := ev.Action
+		if ev.Action == "unlabeled" {
+			reason = "the ready label was removed"
+		} else {
+			reason = "the issue was closed"
+		}
+		err := r.TC.SignalWorkflow(ctx, id, "", wf.SigIntakeCancel, reason)
+		var nf *serviceerror.NotFound
+		if errors.As(err, &nf) {
+			return "no intake " + id, nil
+		}
+		return "cancel " + id, err
 	}
-	in := workflows.BuildInput{Repo: ev.Repo, Issue: ev.Issue, Attempt: attempt, T: r.T, Hosts: r.Hosts, Class: r.Class}
-	id := workflows.BuildID(ev.Repo, ev.Issue, attempt)
-	_, err := r.TC.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
-		ID: id, TaskQueue: "loops", WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
-	}, workflows.Build, in)
-	var started *serviceerror.WorkflowExecutionAlreadyStarted
-	if errors.As(err, &started) {
-		return "already started " + id, nil
-	}
-	return "start " + id, err
+	return "ignored", nil
 }

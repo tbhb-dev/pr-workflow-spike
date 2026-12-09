@@ -119,6 +119,9 @@ type payload struct {
 		} `json:"labels"`
 		PullRequest *struct{} `json:"pull_request"`
 	} `json:"issue"`
+	Label *struct {
+		Name string `json:"name"`
+	} `json:"label"`
 	CheckSuite *struct {
 		HeadSHA      string `json:"head_sha"`
 		HeadBranch   string `json:"head_branch"`
@@ -179,9 +182,12 @@ func Reduce(id, event string, body []byte) (wf.Event, error) {
 	case p.Issue != nil && p.Issue.PullRequest == nil:
 		ev.Issue = p.Issue.Number
 		for _, l := range p.Issue.Labels {
-			if l.Name == "spike" {
-				ev.Branch = "spike" // the label that asks for a build
+			if l.Name == "ready" {
+				ev.Branch = "ready" // the label that makes the issue Ready: the Intake trigger
 			}
+		}
+		if p.Label != nil {
+			ev.Label = p.Label.Name
 		}
 	case p.Issue != nil:
 		ev.PR = p.Issue.Number

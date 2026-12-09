@@ -35,6 +35,8 @@ func main() {
 		err = replay(ctx, os.Args[2:])
 	case "gh":
 		err = ghCmd(ctx, os.Args[2:])
+	case "apps-check":
+		err = appsCheck(ctx, os.Args[2:])
 	case "push":
 		err = pushCmd(ctx, os.Args[2:])
 	case "applied":

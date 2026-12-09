@@ -30,6 +30,7 @@ type Timeouts struct {
 	HeartbeatTimeout     time.Duration
 	RunDeadline          time.Duration // profile time limit plus the grace
 	Refusal              time.Duration // K: 5 min after a refused reservation
+	Liveness             time.Duration // F24: how often reservations and leases are checked against their workflows
 }
 
 // Config is everything one service instance needs.
@@ -51,6 +52,8 @@ type Config struct {
 	AppID, InstallationID      string
 	AppKeyFile                 string // tests only; the service reads the key from AppOPRef
 	AppOPRef                   string // "vault/item" in 1Password Connect holding app_id and private_key
+	ReviewsOPRef               string // the reviews App (posts the model review run's review); empty = no reviews App
+	AutoOPRef                  string // the tier 0 approver App (mechanical PRs only); wired, unused unless a tier 0 case exists
 
 	MaxRuns     int
 	PressureMax float64 // load per core above which the gate refuses a claim
@@ -121,6 +124,8 @@ func Parse(args []string) (*Config, error) {
 	c.InstallationID = os.Getenv("SPIKE_GITHUB_INSTALLATION_ID")
 	c.AppKeyFile = os.Getenv("SPIKE_GITHUB_APP_KEY_FILE")
 	c.AppOPRef = os.Getenv("SPIKE_APP_OP_REF")
+	c.ReviewsOPRef = os.Getenv("SPIKE_REVIEWS_APP_OP_REF")
+	c.AutoOPRef = os.Getenv("SPIKE_AUTO_APP_OP_REF")
 	c.LauncherURL = os.Getenv("SPIKE_LAUNCHER_URL")
 	c.GitleaksPath = env("SPIKE_GITLEAKS", "gitleaks")
 	c.LocalRuns = os.Getenv("SPIKE_LOCAL_RUNS") == "1"
@@ -152,6 +157,7 @@ func Parse(args []string) (*Config, error) {
 		HeartbeatTimeout:     dur("HEARTBEAT_TIMEOUT", 2*time.Minute),
 		RunDeadline:          dur("RUN_DEADLINE", 90*time.Minute),
 		Refusal:              dur("REFUSAL", 5*time.Minute),
+		Liveness:             dur("LIVENESS", 30*time.Second),
 	}
 	if c.StateDir == "" {
 		return nil, fmt.Errorf("SPIKE_STATE_DIR is required")

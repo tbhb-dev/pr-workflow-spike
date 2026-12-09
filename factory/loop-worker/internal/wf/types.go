@@ -25,6 +25,9 @@ const (
 	ActRecordApply = "RecordApplied"
 	ActReadIssue   = "ReadIssue"
 	ActOpenPR      = "OpenPR"
+	// Intake and liveness.
+	ActEnsureAdmission = "EnsureAdmission"
+	ActAlive           = "AliveWorkflows"
 )
 
 // Signal and update names.
@@ -32,8 +35,14 @@ const (
 	SigEvent       = "event"
 	SigReleaseSlot = "release_slot"
 	SigAgent       = "agent"
-	UpdReserve     = "reserve"
-	QueryState     = "state"
+	// Intake: an Intake workflow asks the repo's Admission workflow for a build slot and is told when it has one.
+	SigAdmitEnqueue  = "admit_enqueue"
+	SigAdmitWithdraw = "admit_withdraw"
+	SigAdmitDone     = "admit_done"
+	SigAdmitted      = "admitted"
+	SigIntakeCancel  = "intake_cancel"
+	UpdReserve       = "reserve"
+	QueryState       = "state"
 )
 
 // Search attributes the spike registers on the dev server.
@@ -54,6 +63,7 @@ type Event struct {
 	HeadSHA    string `json:"head_sha"`
 	Branch     string `json:"branch"`
 	Issue      int    `json:"issue"`
+	Label      string `json:"label,omitempty"` // issues: the label a labeled or unlabeled delivery is about
 }
 
 // PRState is what ReadPR returns.
@@ -199,4 +209,23 @@ type AgentSignal struct {
 	Identity string `json:"identity,omitempty"` // its SPIFFE ID
 	Step     string `json:"step,omitempty"`     // the step the run belongs to (fix, review, ...)
 	Attempt  int    `json:"attempt,omitempty"`
+}
+
+// IssueInfo is what ReadIssue returns: enough for Intake to decide whether the issue is still Ready.
+type IssueInfo struct {
+	Title  string
+	Body   string
+	Open   bool
+	Labels []string
+}
+
+// LabelReady is the label that makes an issue Ready; the Intake trigger.
+const LabelReady = "ready"
+
+// AdmitEntry is one issue waiting for a build slot. Prio is 0 (most urgent) to 3; Seq is the order it
+// arrived in, which breaks ties.
+type AdmitEntry struct {
+	Issue int
+	Prio  int
+	Seq   int
 }

@@ -57,10 +57,17 @@ func newLauncher(cfg *config.Config, gh *ghclient.Client) (launcher.Launcher, er
 // 1Password Connect now (SPIKE_APP_OP_REF) and kept in memory; nothing writes it to disk.
 func newGitHub(ctx context.Context, cfg *config.Config) (*ghclient.Client, error) {
 	o := ghclient.Options{AppID: cfg.AppID, InstallationID: cfg.InstallationID, KeyFile: cfg.AppKeyFile, Repo: cfg.Repo}
-	if cfg.AppOPRef != "" {
-		vault, item, ok := strings.Cut(cfg.AppOPRef, "/")
+	return newGitHubApp(ctx, cfg, o, cfg.AppOPRef)
+}
+
+// newGitHubApp builds a client for the App whose id and key are in the 1Password item opRef. The reviews
+// App and the tier 0 App use it with their own refs and no installation id: the installation is found from
+// the repo, so an App that is not installed on the repo fails here, plainly.
+func newGitHubApp(ctx context.Context, cfg *config.Config, o ghclient.Options, opRef string) (*ghclient.Client, error) {
+	if opRef != "" {
+		vault, item, ok := strings.Cut(opRef, "/")
 		if !ok {
-			return nil, fmt.Errorf("SPIKE_APP_OP_REF must be vault/item")
+			return nil, fmt.Errorf("an App reference must be vault/item")
 		}
 		cc, err := connect.FromHost()
 		if err != nil {
@@ -134,8 +141,21 @@ func serve(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		a := &activities.A{Cfg: cfg, GH: gh, Leases: table, Launcher: ln, TC: tc, Bus: bus, CapMax: 3}
+		a := &activities.A{Cfg: cfg, GH: gh, Leases: table, Launcher: ln, TC: tc, Bus: bus, CapMax: cfg.RunCap}
+		// The reviews App and the tier 0 App act as themselves; each key is read from 1Password at startup and
+		// kept in memory.
+		if cfg.ReviewsOPRef != "" {
+			if a.Reviews, err = newGitHubApp(ctx, cfg, ghclient.Options{Repo: cfg.Repo}, cfg.ReviewsOPRef); err != nil {
+				return fmt.Errorf("reviews app: %w", err)
+			}
+		}
+		if cfg.AutoOPRef != "" {
+			if a.Auto, err = newGitHubApp(ctx, cfg, ghclient.Options{Repo: cfg.Repo}, cfg.AutoOPRef); err != nil {
+				return fmt.Errorf("auto-reviews app: %w", err)
+			}
+		}
 		if cfg.Worker {
+			go reapLeases(ctx, log, a, cfg.T.Liveness)
 			q := cfg.Queues()
 			queues = []string{q.Loops, q.Github, q.Class, q.Claim, q.Runs}
 			ws, err := startWorkers(cfg, tc, a, table)
@@ -147,7 +167,7 @@ func serve(ctx context.Context, args []string) error {
 			}
 		}
 		if cfg.NATS {
-			r := &router.Router{TC: tc, T: cfg.T, Hosts: cfg.AgentHosts, Class: cfg.Class}
+			r := &router.Router{TC: tc, T: cfg.T, Hosts: cfg.AgentHosts, Class: cfg.Class, RunCap: cfg.RunCap}
 			go func() {
 				errc <- bus.Consume(ctx, cfg.Instance, 45*time.Second, func(c context.Context, ev wf.Event, seq, n uint64) (string, error) {
 					act, err := r.Handle(c, ev)
@@ -223,8 +243,11 @@ func startWorkers(cfg *config.Config, tc client.Client, a *activities.A, table *
 	w.RegisterWorkflow(workflows.Build)
 	w.RegisterWorkflow(workflows.Probe)
 	w.RegisterWorkflow(workflows.Cap)
+	w.RegisterWorkflow(workflows.Intake)
+	w.RegisterWorkflow(workflows.Admission)
 	w.RegisterWorkflow(workflows.WrongHost)
-	for n, f := range map[string]any{wf.ActPlaceRun: a.PlaceRun, "ReserveCap": a.ReserveCap, "ReleaseCap": a.ReleaseCap} {
+	for n, f := range map[string]any{wf.ActPlaceRun: a.PlaceRun, "ReserveCap": a.ReserveCap, "ReleaseCap": a.ReleaseCap,
+		wf.ActEnsureAdmission: a.EnsureAdmission, wf.ActAlive: a.AliveWorkflows} {
 		w.RegisterActivityWithOptions(f, activityName(n))
 	}
 	ws = append(ws, w)
@@ -276,4 +299,24 @@ func (t temporalSignaler) Query(ctx context.Context, id, name string, out any) e
 		return err
 	}
 	return v.Get(out)
+}
+
+// reapLeases is F24 on the host side: a lease lives only as long as its run workflow. A run that was
+// terminated never reaches its release step, so the host asks Temporal about each lease and frees the dead.
+func reapLeases(ctx context.Context, log *slog.Logger, a *activities.A, every time.Duration) {
+	if every <= 0 {
+		return
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if freed := a.ReapDeadLeases(ctx, 2*every); len(freed) > 0 {
+				log.Info("freed leases of runs that are gone", "keys", freed)
+			}
+		}
+	}
 }

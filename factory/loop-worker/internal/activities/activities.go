@@ -20,6 +20,7 @@ import (
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
@@ -37,6 +38,8 @@ import (
 type A struct {
 	Cfg      *config.Config
 	GH       *ghclient.Client
+	Reviews  *ghclient.Client // the reviews App: posts the model review run's review; nil = comment as the spike App
+	Auto     *ghclient.Client // the tier 0 approver App: wired, used only for a mechanical tier 0 PR (none yet)
 	Leases   *lease.Table
 	Launcher launcher.Launcher
 	TC       client.Client
@@ -130,12 +133,23 @@ func (a *A) failureText(ctx context.Context, repo, sha string) string {
 	return b.String()
 }
 
-func (a *A) ReadIssue(ctx context.Context, repo string, n int) (struct{ Title, Body string }, error) {
-	var out struct{ Title, Body string }
+func (a *A) ReadIssue(ctx context.Context, repo string, n int) (wf.IssueInfo, error) {
+	var out wf.IssueInfo
+	a.GH.Fresh() // Intake asks again after a wait; a memo would hide an unlabel
 	v, err := a.GH.REST(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d", repo, n), nil)
 	if m, ok := v.(map[string]any); ok && err == nil {
 		out.Title, _ = m["title"].(string)
 		out.Body, _ = m["body"].(string)
+		st, _ := m["state"].(string)
+		out.Open = st == "open"
+		ls, _ := m["labels"].([]any)
+		for _, l := range ls {
+			if lm, _ := l.(map[string]any); lm != nil {
+				if name, _ := lm["name"].(string); name != "" {
+					out.Labels = append(out.Labels, name)
+				}
+			}
+		}
 	}
 	return out, err
 }
@@ -184,19 +198,27 @@ func (a *A) MergePR(ctx context.Context, repo string, n int, head string) (strin
 	return e.State, nil
 }
 
-// PostReview records an agent's verdict on the PR as a comment review at the head SHA. One App authors and
-// posts here, and GitHub refuses an approval of a PR by its own author, so the comment is the record and the
-// workflow's verdict is the gate (F22).
+// PostReview posts an agent review run's verdict on the PR as a review at the head SHA, as the reviews
+// App: APPROVE on GO, REQUEST_CHANGES on BLOCK, COMMENT for anything else. The reviews App is not the PR's
+// author, so GitHub accepts its approval and the ruleset's one required approval is met (F22). Without a
+// reviews App the spike App can only comment.
 func (a *A) PostReview(ctx context.Context, repo string, n int, head, verdict, note string) error {
-	line := "VERDICT: GO"
-	if verdict != wf.VerdictApprove {
-		line = "VERDICT: BLOCK"
+	line, event := "VERDICT: NONE", "COMMENT"
+	switch verdict {
+	case wf.VerdictApprove:
+		line, event = "VERDICT: GO", "APPROVE"
+	case wf.VerdictRequestChanges:
+		line, event = "VERDICT: BLOCK", "REQUEST_CHANGES"
+	}
+	gh := a.Reviews
+	if gh == nil {
+		gh, event = a.GH, "COMMENT"
 	}
 	if len(note) > 20000 {
 		note = note[:20000]
 	}
-	_, err := a.GH.REST(ctx, "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews", repo, n),
-		map[string]any{"commit_id": head, "event": "COMMENT", "body": line + "\n\n" + note})
+	_, err := gh.REST(ctx, "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews", repo, n),
+		map[string]any{"commit_id": head, "event": event, "body": line + "\n\n" + note})
 	return err
 }
 
@@ -242,7 +264,7 @@ func (a *A) ReserveCap(ctx context.Context, repo, key string) (wf.ReserveReply, 
 	id := workflows.CapID(repo)
 	if _, err := a.TC.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
 		ID: id, TaskQueue: "loops", WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
-	}, workflows.Cap, workflows.CapInput{Repo: repo, Max: a.CapMax}); err != nil {
+	}, workflows.Cap, workflows.CapInput{Repo: repo, Max: a.CapMax, Sweep: a.Cfg.T.Liveness}); err != nil {
 		return wf.ReserveReply{}, err
 	}
 	done := make(chan struct{})
@@ -567,4 +589,61 @@ func contains(l []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// ---------- intake and liveness ----------
+
+// EnsureAdmission starts the repo's Admission workflow if it is not running.
+func (a *A) EnsureAdmission(ctx context.Context, repo string, max int) error {
+	_, err := a.TC.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+		ID: workflows.AdmitID(repo), TaskQueue: "loops", WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
+	}, workflows.Admission, workflows.AdmitInput{Repo: repo, Max: max, Sweep: a.Cfg.T.Liveness})
+	return err
+}
+
+// running reports whether a workflow execution is still running. A workflow Temporal does not know is not.
+func (a *A) running(ctx context.Context, id string) (bool, error) {
+	d, err := a.TC.DescribeWorkflowExecution(ctx, id, "")
+	if err != nil {
+		var nf *serviceerror.NotFound
+		if errors.As(err, &nf) {
+			return false, nil
+		}
+		return false, err
+	}
+	return d.WorkflowExecutionInfo.Status == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, nil
+}
+
+// AliveWorkflows returns those of the given workflow IDs that are running. An error means "cannot tell".
+func (a *A) AliveWorkflows(ctx context.Context, ids []string) ([]string, error) {
+	var out []string
+	for _, id := range ids {
+		ok, err := a.running(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// ReapDeadLeases frees this host's leases whose run workflow is no longer running (F24). A lease younger than
+// grace is left alone, and a quarantined one stays: its process may still be alive. It returns the keys freed.
+func (a *A) ReapDeadLeases(ctx context.Context, grace time.Duration) []string {
+	var freed []string
+	for _, l := range a.Leases.Keys() {
+		if l.State == lease.Quarantined || time.Since(l.Taken) < grace {
+			continue
+		}
+		ok, err := a.running(ctx, workflows.RunID(l.RunKey))
+		if err != nil || ok {
+			continue
+		}
+		if a.Leases.Free(l.RunKey, false) == nil {
+			freed = append(freed, l.RunKey)
+		}
+	}
+	return freed
 }
