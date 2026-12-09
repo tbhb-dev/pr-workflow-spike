@@ -727,7 +727,7 @@ func Build(ctx workflow.Context, in BuildInput) (wf.RunResult, error) {
 		// The author opens the PR. The pull_request event then starts the PR workflow through the router.
 		setStage(ctx, "open_pr")
 		var n int
-		err := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActOpenPR, in.Repo, res.Branch, issue.Title, fmt.Sprintf("Closes #%d", in.Issue)).Get(ctx, &n)
+		err := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActOpenPR, in.Repo, res.Branch, issue.Title, fmt.Sprintf("Refs #%d", in.Issue)).Get(ctx, &n)
 		if err != nil {
 			last = fmt.Errorf("attempt %d: %w (run: %s)", in.Attempt+i, err, res.Detail)
 			continue

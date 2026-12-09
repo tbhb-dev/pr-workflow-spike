@@ -102,9 +102,9 @@ func (a *A) ReadPR(ctx context.Context, repo string, n int) (wf.PRState, error) 
 	return st, nil
 }
 
-var closesRe = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)`)
+var closesRe = regexp.MustCompile(`(?i)\brefs?\s+#(\d+)`)
 
-// closedIssue is the issue a PR body closes ("Closes #N"), or 0.
+// closedIssue is the issue a PR body references ("Refs #N"; a closing keyword would make GitHub close it at merge), or 0.
 func closedIssue(body string) int {
 	m := closesRe.FindStringSubmatch(body)
 	if m == nil {
