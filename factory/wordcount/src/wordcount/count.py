@@ -4,6 +4,13 @@
 """The counting function."""
 
 
-def count_words(text: str) -> int:
-    """Return the number of whitespace-separated words in text."""
+def count_words(text: str | None) -> int:
+    """Return the number of whitespace-separated words in text.
+
+    None counts as 0 words. Any other non-str input raises TypeError.
+    """
+    if text is None:
+        return 0
+    if not isinstance(text, str):
+        raise TypeError(f"text must be str or None, not {type(text).__name__}")
     return len(text.split())
