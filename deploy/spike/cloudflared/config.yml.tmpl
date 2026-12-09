@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+#
+# Render with envsubst (see README.md); the rendered config.yml is not committed.
+tunnel: ${TUNNEL_ID}
+credentials-file: /etc/cloudflared/credentials.json
+ingress:
+  - hostname: ${TUNNEL_HOSTNAME}
+    path: ^/github$
+    service: http://edge:8080
+  - service: http_status:404

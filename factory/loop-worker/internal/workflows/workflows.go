@@ -1,0 +1,582 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Tony Burns
+
+// Package workflows is P's tree: the PR parent, the build picker, the run child, the cap singleton and
+// the repo router. Everything here is deterministic; all I/O is in activities, reached by name.
+package workflows
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/config"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
+)
+
+// IDs, as P writes them.
+func PRID(repo string, n int) string { return fmt.Sprintf("pr/%s/%d", repo, n) }
+func RunID(key string) string        { return "run/" + key }
+func BuildID(repo string, issue int, k int) string {
+	return fmt.Sprintf("build/%s/%d/%d", repo, issue, k)
+}
+func CapID(repo string) string    { return "cap/" + repo }
+func RouterID(repo string) string { return "repo/" + repo }
+
+// LaunchName is the agent run's launch name: short, stable per run key.
+func LaunchName(key string) string {
+	h := sha256.Sum256([]byte(key))
+	return "spike-" + hex.EncodeToString(h[:])[:10]
+}
+
+// Classes of queue the workflows route to.
+type Queues struct {
+	Loops, Class string
+}
+
+// Input of the long-lived workflows. T carries the timeouts so replays see the same values.
+type PRInput struct {
+	Repo    string
+	PR      int
+	T       config.Timeouts
+	Hosts   []string
+	Class   string
+	Seen    []string // delivery IDs already applied, carried across continue-as-new
+	Fixes   int
+	Bases   int
+	Reviews int
+}
+
+type BuildInput struct {
+	Repo    string
+	Issue   int
+	Title   string
+	Body    string
+	Attempt int
+	T       config.Timeouts
+	Hosts   []string
+	Class   string
+}
+
+type PRView struct {
+	Stage    string
+	Head     string
+	Fixes    int
+	Bases    int
+	Reviews  int
+	Applied  []string
+	Children []string
+}
+
+const maxSeen = 500
+
+func act(ctx workflow.Context, queue string, d time.Duration, hb time.Duration, retries int32) workflow.Context {
+	o := workflow.ActivityOptions{
+		TaskQueue:           queue,
+		StartToCloseTimeout: d,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval: 2 * time.Second, MaximumInterval: time.Minute, MaximumAttempts: retries,
+			NonRetryableErrorTypes: []string{"NonRetryable"},
+		},
+	}
+	if hb > 0 {
+		o.HeartbeatTimeout = hb
+	}
+	return workflow.WithActivityOptions(ctx, o)
+}
+
+func setStage(ctx workflow.Context, stage string) {
+	_ = workflow.UpsertTypedSearchAttributes(ctx, temporal.NewSearchAttributeKeyString(wf.SAStage).ValueSet(stage))
+}
+
+// seen keeps the last maxSeen delivery IDs.
+func remember(seen []string, id string) ([]string, bool) {
+	for _, s := range seen {
+		if s == id {
+			return seen, true
+		}
+	}
+	seen = append(seen, id)
+	if len(seen) > maxSeen {
+		seen = seen[len(seen)-maxSeen:]
+	}
+	return seen, false
+}
+
+// PR is the PR parent. One per pull request; it owns the order: CI, fix, review, base merge, merge.
+func PR(ctx workflow.Context, in PRInput) error {
+	log := workflow.GetLogger(ctx)
+	view := PRView{Stage: "start", Fixes: in.Fixes, Bases: in.Bases, Reviews: in.Reviews}
+	if err := workflow.SetQueryHandler(ctx, wf.QueryState, func() (PRView, error) { return view, nil }); err != nil {
+		return err
+	}
+	_ = workflow.UpsertTypedSearchAttributes(ctx,
+		temporal.NewSearchAttributeKeyString(wf.SARepo).ValueSet(in.Repo),
+		temporal.NewSearchAttributeKeyString(wf.SAPR).ValueSet(fmt.Sprint(in.PR)),
+		temporal.NewSearchAttributeKeyString(wf.SALoop).ValueSet("pr"))
+
+	wake := workflow.GetSignalChannel(ctx, wf.SigEvent)
+	seen := in.Seen
+	pending := 0
+	drain := func() {
+		for {
+			var e wf.Event
+			if !wake.ReceiveAsync(&e) {
+				return
+			}
+			var dup bool
+			seen, dup = remember(seen, e.DeliveryID)
+			if !dup {
+				pending++
+				view.Applied = append(view.Applied, e.DeliveryID)
+				// The effect of an event on a PR is to make us look again; head-SHA dedupe is the read itself.
+				_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActRecordApply, e.DeliveryID, workflow.GetInfo(ctx).WorkflowExecution.ID).Get(ctx, nil)
+			}
+		}
+	}
+	// waitFor sleeps until a new event arrives or the timer ends.
+	waitFor := func(d time.Duration) {
+		tctx, cancel := workflow.WithCancel(ctx)
+		defer cancel()
+		sel := workflow.NewSelector(ctx)
+		sel.AddFuture(workflow.NewTimer(tctx, d), func(workflow.Future) {})
+		sel.AddReceive(wake, func(c workflow.ReceiveChannel, _ bool) {
+			var e wf.Event
+			c.Receive(ctx, &e)
+			var dup bool
+			seen, dup = remember(seen, e.DeliveryID)
+			if !dup {
+				pending++
+				view.Applied = append(view.Applied, e.DeliveryID)
+				_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActRecordApply, e.DeliveryID, workflow.GetInfo(ctx).WorkflowExecution.ID).Get(ctx, nil)
+			}
+		})
+		sel.Select(ctx)
+	}
+
+	read := func() (wf.PRState, error) {
+		var st wf.PRState
+		err := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActReadPR, in.Repo, in.PR).Get(ctx, &st)
+		return st, err
+	}
+
+	var lastHead string
+	var ciDeadline time.Time
+	var queuedAt time.Time
+	rounds := 0
+	for {
+		drain()
+		pending = 0
+		if workflow.GetInfo(ctx).GetContinueAsNewSuggested() || rounds > 300 {
+			in.Seen, in.Fixes, in.Bases, in.Reviews = seen, view.Fixes, view.Bases, view.Reviews
+			return workflow.NewContinueAsNewError(ctx, PR, in)
+		}
+		rounds++
+		st, err := read()
+		if err != nil {
+			return err
+		}
+		if st.Merged || !st.Open {
+			view.Stage = map[bool]string{true: "merged", false: "closed"}[st.Merged]
+			setStage(ctx, view.Stage)
+			return nil
+		}
+		if st.HeadSHA != lastHead {
+			lastHead = st.HeadSHA
+			view.Head = st.HeadSHA
+			ciDeadline = workflow.Now(ctx).Add(in.T.CIWait)
+		}
+
+		switch {
+		case st.InQueue:
+			view.Stage = "in_queue"
+			setStage(ctx, view.Stage)
+			if queuedAt.IsZero() {
+				queuedAt = workflow.Now(ctx)
+			}
+			if workflow.Now(ctx).Sub(queuedAt) > in.T.InQueue {
+				return temporal.NewApplicationError("stuck in the merge queue", "StuckInQueue")
+			}
+			waitFor(in.T.Reconcile)
+			continue
+		case !queuedAt.IsZero():
+			queuedAt = time.Time{} // it left the queue without merging: look again from the top
+		}
+
+		// A base that moved under us: merge it in before spending a review on a stale head.
+		if st.MergeableState == "dirty" || st.MergeableState == "behind" {
+			if view.Bases >= 3 {
+				return temporal.NewApplicationError("base merge limit", "BaseMergeLimit")
+			}
+			view.Bases++
+			view.Stage = "base_merge"
+			setStage(ctx, view.Stage)
+			res, err := runChild(ctx, in, wf.RunInput{
+				Key: fmt.Sprintf("%s/%d/base/%d", in.Repo, in.PR, view.Bases), Repo: in.Repo,
+				Profile: wf.ProfileBaseMerge, Branch: st.HeadRef,
+			})
+			view.Children = append(view.Children, res.Key)
+			if err != nil || !res.OK {
+				// A clean merge was not possible: an agent run resolves the conflict on the branch.
+				log.Warn("base merge needs a person or an agent", "detail", res.Detail)
+				fres, _ := runChild(ctx, in, wf.RunInput{
+					Key: fmt.Sprintf("%s/%d/fix-conflict/%d", in.Repo, in.PR, view.Bases), Repo: in.Repo,
+					Profile: wf.ProfileFix, Branch: st.HeadRef,
+					Brief: "The base branch moved and this branch conflicts with it. Merge origin/main into the branch, resolve the conflicts keeping the intent of both sides, run the tests, and commit.",
+				})
+				view.Children = append(view.Children, fres.Key)
+				waitFor(30 * time.Second)
+			}
+			continue
+		}
+
+		switch st.CI {
+		case "failure":
+			if view.Fixes >= 3 {
+				view.Stage = "needs_human"
+				setStage(ctx, view.Stage)
+				_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActComment, in.Repo, in.PR,
+					"The fix limit (3) was reached; handing this pull request to a person.").Get(ctx, nil)
+				return temporal.NewApplicationError("fix limit", "FixLimit")
+			}
+			view.Fixes++
+			view.Stage = "fix"
+			setStage(ctx, view.Stage)
+			res, err := runChild(ctx, in, wf.RunInput{
+				Key: fmt.Sprintf("%s/%d/fix/%d", in.Repo, in.PR, view.Fixes), Repo: in.Repo,
+				Profile: wf.ProfileFix, Branch: st.HeadRef,
+				Brief: "CI failed on this pull request. Failing checks:\n" + st.FailedSummary,
+			})
+			view.Children = append(view.Children, res.Key)
+			if err != nil || !res.OK {
+				log.Warn("fix did not finish", "detail", res.Detail)
+			}
+			waitFor(30 * time.Second) // let GitHub see the push before the next read
+			continue
+		case "none", "pending":
+			view.Stage = "ci"
+			setStage(ctx, view.Stage)
+			if workflow.Now(ctx).After(ciDeadline) {
+				return temporal.NewApplicationError("CI never finished for "+st.HeadSHA, "CITimeout")
+			}
+			waitFor(in.T.Reconcile)
+			continue
+		}
+
+		// CI green at this head.
+		if st.BlockedAtHead {
+			view.Stage = "changes_requested"
+			setStage(ctx, view.Stage)
+			if view.Fixes >= 3 {
+				return temporal.NewApplicationError("fix limit", "FixLimit")
+			}
+			view.Fixes++
+			res, _ := runChild(ctx, in, wf.RunInput{
+				Key: fmt.Sprintf("%s/%d/fix/%d", in.Repo, in.PR, view.Fixes), Repo: in.Repo,
+				Profile: wf.ProfileFix, Branch: st.HeadRef,
+				Brief: "A reviewer requested changes. Read the review on the pull request and address it.",
+			})
+			view.Children = append(view.Children, res.Key)
+			waitFor(30 * time.Second)
+			continue
+		}
+		if !st.ApprovedAtHead {
+			if view.Reviews >= 6 {
+				return temporal.NewApplicationError("review limit", "ReviewLimit")
+			}
+			view.Reviews++
+			view.Stage = "review"
+			setStage(ctx, view.Stage)
+			res, err := runChild(ctx, in, wf.RunInput{
+				Key: fmt.Sprintf("%s/%d/review/%d", in.Repo, in.PR, view.Reviews), Repo: in.Repo,
+				Profile: wf.ProfileReview, Branch: st.HeadRef,
+			})
+			view.Children = append(view.Children, res.Key)
+			if err != nil || !res.OK {
+				log.Warn("review did not post", "detail", res.Detail)
+				waitFor(in.T.Refusal)
+			}
+			continue
+		}
+
+		// Approved at the head, CI green, mergeable: through the queue.
+		view.Stage = "merge"
+		setStage(ctx, view.Stage)
+		var out string
+		err = workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActMergePR, in.Repo, in.PR, st.HeadSHA).Get(ctx, &out)
+		if err != nil {
+			log.Warn("enqueue refused", "error", err)
+			waitFor(in.T.Reconcile)
+		}
+	}
+}
+
+// runChild starts a run child and waits for it. The parent only reads the result.
+func runChild(ctx workflow.Context, in PRInput, ri wf.RunInput) (wf.RunResult, error) {
+	ri.Repo, ri.PR = in.Repo, in.PR
+	cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
+		WorkflowID: RunID(ri.Key), TaskQueue: "loops",
+		WorkflowIDReusePolicy: 3, // reject duplicate: the run key is the idempotency key
+	})
+	var res wf.RunResult
+	err := workflow.ExecuteChildWorkflow(cctx, Run, RunWFInput{Run: ri, T: in.T, Hosts: in.Hosts, Class: in.Class}).Get(ctx, &res)
+	res.Key = ri.Key
+	return res, err
+}
+
+// RunWFInput is the run child's input.
+type RunWFInput struct {
+	Run   wf.RunInput
+	T     config.Timeouts
+	Hosts []string
+	Class string
+}
+
+// Run is the run child: place, claim a slot, run on that host, release.
+func Run(ctx workflow.Context, in RunWFInput) (wf.RunResult, error) {
+	r := in.Run
+	res := wf.RunResult{Key: r.Key}
+	_ = workflow.UpsertTypedSearchAttributes(ctx,
+		temporal.NewSearchAttributeKeyString(wf.SARepo).ValueSet(r.Repo),
+		temporal.NewSearchAttributeKeyString(wf.SALoop).ValueSet("run"),
+		temporal.NewSearchAttributeKeyString(wf.SAStage).ValueSet(string(r.Profile)))
+
+	// The cap singleton: at most N runs for the repo at once. ReserveCap sends the singleton an Update,
+	// which waits until there is room.
+	var cres wf.ReserveReply
+	err0 := workflow.ExecuteActivity(act(ctx, "loops", in.T.SlotGrant, in.T.HeartbeatTimeout, 3), "ReserveCap", r.Repo, r.Key).Get(ctx, &cres)
+	if err0 != nil || !cres.Granted {
+		res.Detail = "no cap slot"
+		return res, temporal.NewApplicationError("no_slot", "NoSlot")
+	}
+	defer func() {
+		dctx, _ := workflow.NewDisconnectedContext(ctx)
+		_ = workflow.ExecuteActivity(act(dctx, "loops", time.Minute, 0, 5), "ReleaseCap", r.Repo, r.Key).Get(dctx, nil)
+	}()
+
+	// Claim: the preferred host's claim queue first (2 min schedule-to-start, then the class queue).
+	claim := func(queue string, sts time.Duration) (wf.ClaimReply, error) {
+		o := workflow.ActivityOptions{
+			TaskQueue: queue, ScheduleToStartTimeout: sts, StartToCloseTimeout: time.Minute,
+			RetryPolicy: &temporal.RetryPolicy{MaximumAttempts: 1},
+		}
+		var cr wf.ClaimReply
+		err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, o), wf.ActClaimHost, wf.ClaimRequest{Key: r.Key, Branch: r.Branch}).Get(ctx, &cr)
+		return cr, err
+	}
+	var lost []string // hosts that stopped answering: the host-loss path never goes back to them
+	prefer := r.PreferHost
+	for loss := 0; ; loss++ {
+		var host wf.ClaimReply
+		var err error
+		for attempt := 1; ; attempt++ {
+			res.Attempts++
+			var place string
+			_ = workflow.ExecuteActivity(act(ctx, "loops", time.Minute, 0, 3), wf.ActPlaceRun, prefer, lost).Get(ctx, &place)
+			if place != "" {
+				host, err = claim(config.ClaimQueue(place), in.T.ClaimScheduleToStart)
+				res.ClaimedBy = "claim queue"
+			} else {
+				err = errors.New("no placement")
+			}
+			if err != nil {
+				// Fallback: the class queue, any host of the class that admits.
+				host, err = claim(config.ClassQueue(in.Class), time.Minute+in.T.ClaimScheduleToStart)
+				res.ClaimedBy = "class queue"
+			}
+			if err == nil {
+				break
+			}
+			if attempt >= 6 {
+				res.Detail = "no host admitted the run: " + err.Error()
+				return res, temporal.NewApplicationError("no_slot", "NoSlot")
+			}
+			_ = workflow.Sleep(ctx, in.T.Refusal)
+		}
+		res.Host = host.Host
+		runs := config.RunsQueue(host.Host)
+		release := func() {
+			dctx, _ := workflow.NewDisconnectedContext(ctx)
+			rctx := workflow.WithActivityOptions(dctx, workflow.ActivityOptions{
+				TaskQueue: runs, ScheduleToStartTimeout: in.T.ClaimScheduleToStart, StartToCloseTimeout: time.Minute,
+				RetryPolicy: &temporal.RetryPolicy{MaximumAttempts: 2},
+			})
+			_ = workflow.ExecuteActivity(rctx, wf.ActRelease, r.Key).Get(rctx, nil)
+		}
+
+		ropts := act(ctx, runs, in.T.RunDeadline, in.T.HeartbeatTimeout, 8)
+		ropts = workflow.WithScheduleToStartTimeout(ropts, in.T.RunScheduleToStart)
+		switch r.Profile {
+		case wf.ProfileBuild, wf.ProfileFix, wf.ProfileReview:
+			var hr wf.HarnessReply
+			err = workflow.ExecuteActivity(ropts, wf.ActRunHarness, wf.HarnessRequest{
+				Key: r.Key, Repo: r.Repo, Profile: r.Profile, Branch: r.Branch, Brief: r.Brief, PR: r.PR, Name: LaunchName(r.Key), Hosts: in.Hosts,
+			}).Get(ctx, &hr)
+			res.Launch, res.ExitCode, res.Branch, res.Detail = hr.Name, hr.ExitCode, hr.Branch, hr.Raw
+			res.Ended = err == nil
+			res.OK = err == nil && hr.ExitCode == "0"
+		default:
+			var sr wf.StepReply
+			err = workflow.ExecuteActivity(ropts, wf.ActRunStep, wf.StepRequest{
+				Key: r.Key, Repo: r.Repo, Branch: r.Branch, Kind: string(r.Profile), Sleep: r.Probe,
+			}).Get(ctx, &sr)
+			res.Ended, res.OK, res.Rebuilt, res.Detail, res.Branch = err == nil, err == nil, sr.Rebuilt, sr.Output, r.Branch
+			if sr.Host != "" {
+				res.Host = sr.Host
+			}
+		}
+		var te *temporal.TimeoutError
+		if errors.As(err, &te) && (te.TimeoutType() == enumspb.TIMEOUT_TYPE_SCHEDULE_TO_START ||
+			te.TimeoutType() == enumspb.TIMEOUT_TYPE_HEARTBEAT || te.TimeoutType() == enumspb.TIMEOUT_TYPE_START_TO_CLOSE) && loss < 3 {
+			// K's host-loss path: the host stopped answering. Do not wait for it; claim again elsewhere.
+			lost = append(lost, host.Host)
+			prefer = ""
+			res.Detail = fmt.Sprintf("host %s lost (%s); claiming again", host.Host, te.TimeoutType())
+			res.HostLosses++
+			continue
+		}
+		release()
+		if err != nil && res.Detail == "" {
+			res.Detail = err.Error()
+		}
+		return res, nil
+	}
+}
+
+// Build is the build picker: one run child that implements an issue and opens the PR. The PR then
+// belongs to the PR workflow, which the webhook starts when the pull_request event arrives.
+func Build(ctx workflow.Context, in BuildInput) (wf.RunResult, error) {
+	_ = workflow.UpsertTypedSearchAttributes(ctx,
+		temporal.NewSearchAttributeKeyString(wf.SARepo).ValueSet(in.Repo),
+		temporal.NewSearchAttributeKeyString(wf.SALoop).ValueSet("build"),
+		temporal.NewSearchAttributeKeyString(wf.SAStage).ValueSet("build"))
+	var issue struct{ Title, Body string }
+	if err := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActReadIssue, in.Repo, in.Issue).Get(ctx, &issue); err != nil {
+		return wf.RunResult{}, err
+	}
+	brief := fmt.Sprintf("Implement issue #%d: %s\n\n%s", in.Issue, issue.Title, issue.Body)
+	key := fmt.Sprintf("%s/issue-%d/build/%d", in.Repo, in.Issue, in.Attempt)
+	cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{WorkflowID: RunID(key), TaskQueue: "loops"})
+	var res wf.RunResult
+	err := workflow.ExecuteChildWorkflow(cctx, Run, RunWFInput{
+		Run: wf.RunInput{Key: key, Repo: in.Repo, Profile: wf.ProfileBuild, Brief: brief, Issue: in.Issue},
+		T:   in.T, Hosts: in.Hosts, Class: in.Class,
+	}).Get(ctx, &res)
+	if err != nil || !res.OK {
+		return res, err
+	}
+	// The author opens the PR. The pull_request event then starts the PR workflow through the router.
+	setStage(ctx, "open_pr")
+	var n int
+	err = workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActOpenPR, in.Repo, res.Branch, issue.Title, fmt.Sprintf("Closes #%d", in.Issue)).Get(ctx, &n)
+	res.Detail = fmt.Sprintf("%s; opened PR #%d", res.Detail, n)
+	return res, err
+}
+
+// Probe runs one probe step as its own run, for tests 1, 3, 4 and 5.
+func Probe(ctx workflow.Context, in RunWFInput) (wf.RunResult, error) {
+	cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{WorkflowID: RunID(in.Run.Key), TaskQueue: "loops"})
+	var res wf.RunResult
+	err := workflow.ExecuteChildWorkflow(cctx, Run, in).Get(ctx, &res)
+	return res, err
+}
+
+// CapInput is the cap singleton's state; Held carries across continue-as-new.
+type CapInput struct {
+	Repo string
+	Max  int
+	Held []string
+}
+
+// Cap is the cap singleton. Reserve is an Update: it blocks until a slot is free, then records the key.
+// Release is a signal. State is a plain list, so replays agree.
+func Cap(ctx workflow.Context, in CapInput) error {
+	held := in.Held
+	has := func(k string) bool {
+		for _, h := range held {
+			if h == k {
+				return true
+			}
+		}
+		return false
+	}
+	err := workflow.SetUpdateHandlerWithOptions(ctx, wf.UpdReserve, func(ctx workflow.Context, req wf.ReserveRequest) (wf.ReserveReply, error) {
+		if err := workflow.Await(ctx, func() bool { return has(req.Key) || len(held) < in.Max }); err != nil {
+			return wf.ReserveReply{}, err
+		}
+		if !has(req.Key) {
+			held = append(held, req.Key)
+		}
+		return wf.ReserveReply{Granted: true, Held: len(held)}, nil
+	}, workflow.UpdateHandlerOptions{})
+	if err != nil {
+		return err
+	}
+	if err := workflow.SetQueryHandler(ctx, wf.QueryState, func() ([]string, error) { return held, nil }); err != nil {
+		return err
+	}
+	rel := workflow.GetSignalChannel(ctx, wf.SigReleaseSlot)
+	for n := 0; n < 500; n++ {
+		var k string
+		rel.Receive(ctx, &k)
+		out := held[:0:0]
+		for _, h := range held {
+			if h != k {
+				out = append(out, h)
+			}
+		}
+		held = out
+	}
+	in.Held = held
+	return workflow.NewContinueAsNewError(ctx, Cap, in)
+}
+
+// Router is the repo router: it receives repo-level events and tells the PR workflows that care.
+func Router(ctx workflow.Context, repo string, seen []string) error {
+	ch := workflow.GetSignalChannel(ctx, wf.SigEvent)
+	for n := 0; n < 1000; n++ {
+		var e wf.Event
+		ch.Receive(ctx, &e)
+		var dup bool
+		seen, dup = remember(seen, e.DeliveryID)
+		if dup {
+			continue
+		}
+		_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActRecordApply, e.DeliveryID, workflow.GetInfo(ctx).WorkflowExecution.ID).Get(ctx, nil)
+		_ = workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActSignalPR, e).Get(ctx, nil)
+	}
+	return workflow.NewContinueAsNewError(ctx, Router, repo, seen)
+}
+
+// WrongHost is test 3a: the design as written. It claims a slot on host A's claim queue, then sends the run
+// activity to host B's queue. B has no lease for the key, so the activity fails with lease_expired.
+func WrongHost(ctx workflow.Context, in RunWFInput) (string, error) {
+	r := in.Run
+	var cr wf.ClaimReply
+	co := workflow.ActivityOptions{TaskQueue: config.ClaimQueue(r.PreferHost), ScheduleToStartTimeout: time.Minute, StartToCloseTimeout: time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{MaximumAttempts: 1}}
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, co), wf.ActClaimHost, wf.ClaimRequest{Key: r.Key, Branch: r.Branch}).Get(ctx, &cr); err != nil {
+		return "", err
+	}
+	other := "spikehost-b"
+	if cr.Host == other {
+		other = "spikehost-a"
+	}
+	so := workflow.ActivityOptions{TaskQueue: config.RunsQueue(other), ScheduleToStartTimeout: time.Minute, StartToCloseTimeout: time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{MaximumAttempts: 1}}
+	var sr wf.StepReply
+	err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, so), wf.ActRunStep, wf.StepRequest{Key: r.Key, Repo: r.Repo, Branch: r.Branch, Kind: "probe", Sleep: time.Second}).Get(ctx, &sr)
+	dctx, _ := workflow.NewDisconnectedContext(ctx)
+	ro := workflow.ActivityOptions{TaskQueue: config.RunsQueue(cr.Host), StartToCloseTimeout: time.Minute, RetryPolicy: &temporal.RetryPolicy{MaximumAttempts: 2}}
+	_ = workflow.ExecuteActivity(workflow.WithActivityOptions(dctx, ro), wf.ActRelease, r.Key).Get(dctx, nil)
+	if err != nil {
+		return "claimed on " + cr.Host + ", sent to " + other + ": " + err.Error(), nil
+	}
+	return "claimed on " + cr.Host + ", sent to " + other + ": ran", nil
+}

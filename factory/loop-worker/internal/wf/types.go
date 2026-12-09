@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Tony Burns
+
+// Package wf holds the names and payloads that workflows and activities share. Workflows reach
+// activities by name, so the workflow package never imports the activity package.
+package wf
+
+import "time"
+
+// Activity names.
+const (
+	ActReadPR      = "ReadPR"
+	ActPlaceRun    = "PlaceRun"
+	ActClaimHost   = "ClaimHost"
+	ActRunHarness  = "RunHarness"
+	ActRunStep     = "RunStep"
+	ActEnsureWS    = "EnsureWorkspace"
+	ActRelease     = "ReleaseHost"
+	ActMergePR     = "MergePR"
+	ActRerunCI     = "RerunCI"
+	ActListOpenPRs = "ListOpenPRs"
+	ActSignalPR    = "SignalPR"
+	ActComment     = "Comment"
+	ActRecordApply = "RecordApplied"
+	ActReadIssue   = "ReadIssue"
+	ActOpenPR      = "OpenPR"
+)
+
+// Signal and update names.
+const (
+	SigEvent       = "event"
+	SigReleaseSlot = "release_slot"
+	UpdReserve     = "reserve"
+	QueryState     = "state"
+)
+
+// Search attributes the spike registers on the dev server.
+const (
+	SAStage = "TbhbStage"
+	SAPR    = "TbhbPR"
+	SARepo  = "TbhbRepo"
+	SALoop  = "TbhbLoop"
+)
+
+// Event is what the NATS consumer hands a workflow: one GitHub delivery, reduced.
+type Event struct {
+	DeliveryID string `json:"delivery_id"`
+	Event      string `json:"event"`
+	Action     string `json:"action"`
+	Repo       string `json:"repo"`
+	PR         int    `json:"pr"`
+	HeadSHA    string `json:"head_sha"`
+	Branch     string `json:"branch"`
+	Issue      int    `json:"issue"`
+}
+
+// PRState is what ReadPR returns.
+type PRState struct {
+	Number         int
+	Open           bool
+	Merged         bool
+	Draft          bool
+	HeadSHA        string
+	HeadRef        string
+	BaseRef        string
+	MergeableState string // clean, dirty, behind, blocked, unstable, unknown
+	ReviewDecision string
+	ApprovedAtHead bool // an APPROVED review whose commit is the head
+	BlockedAtHead  bool // a CHANGES_REQUESTED review whose commit is the head
+	InQueue        bool
+	CI             string // none, pending, success, failure
+	FailedSummary  string
+}
+
+// Profile names a kind of run.
+type Profile string
+
+const (
+	ProfileBuild     Profile = "build"
+	ProfileFix       Profile = "fix"
+	ProfileReview    Profile = "review"
+	ProfileBaseMerge Profile = "base-merge"
+	ProfileProbe     Profile = "probe"
+)
+
+// RunInput is the input of a run child. Key is the run key: the same key never runs twice.
+type RunInput struct {
+	Key     string
+	Repo    string
+	Profile Profile
+	Branch  string // the branch the run works on, or reviews
+	Brief   string
+	Issue   int
+	PR      int
+	Probe   time.Duration // probe only: how long the step sleeps
+	// PreferHost names the host to try first (the one whose workspace holds the branch).
+	PreferHost string
+}
+
+// RunResult is a run child's outcome.
+type RunResult struct {
+	Key        string
+	Host       string // the host that claimed the slot
+	ClaimedBy  string // "claim queue" or "class queue"
+	Launch     string // the agent run's launch name, if an agent run
+	Branch     string
+	ExitCode   string
+	Ended      bool
+	OK         bool
+	Detail     string
+	Rebuilt    bool // the workspace was rebuilt from the branch on this host
+	Attempts   int
+	HostLosses int
+}
+
+// ClaimRequest and ClaimReply are the claim activity's contract.
+type ClaimRequest struct {
+	Key, Branch string
+}
+type ClaimReply struct {
+	Host string
+}
+
+// HarnessRequest is RunHarness's input.
+type HarnessRequest struct {
+	Key     string
+	Repo    string
+	Profile Profile
+	Branch  string
+	Brief   string
+	PR      int
+	Name    string // the launch name, derived from Key by the workflow
+	Hosts   []string
+}
+type HarnessReply struct {
+	Name     string
+	Host     string
+	ExitCode string
+	Raw      string
+	Branch   string
+}
+
+// StepRequest is a command run on the claimed host, inside the branch's workspace.
+type StepRequest struct {
+	Key    string
+	Repo   string
+	Branch string
+	Kind   string // "probe" or "base-merge"
+	Sleep  time.Duration
+}
+type StepReply struct {
+	Host    string
+	Rebuilt bool
+	Output  string
+	Head    string
+}
+
+// Reserve is the cap singleton's update.
+type ReserveRequest struct{ Key string }
+type ReserveReply struct {
+	Granted bool
+	Held    int
+}

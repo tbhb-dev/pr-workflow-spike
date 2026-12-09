@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+#
+# Spike only. Run from this directory: docker compose --env-file .env up
+# Copy .env.example to .env first and fill in the values; .env is never committed.
+
+name: pr-workflow-spike
+
+x-service-env: &service-env
+  TEMPORAL_ADDRESS: ${TEMPORAL_ADDRESS:-temporal:7233}
+  TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+  NATS_URL: ${NATS_URL:-nats://nats:4222}
+  SPIKE_STATE_DIR: /state
+  SPIKE_GITHUB_APP_ID: ${SPIKE_GITHUB_APP_ID}
+  SPIKE_GITHUB_INSTALLATION_ID: ${SPIKE_GITHUB_INSTALLATION_ID}
+  SPIKE_GITHUB_APP_KEY_FILE: /run/secrets/app-key.pem
+  SPIKE_REPO: ${SPIKE_REPO:-tbhb-dev/pr-workflow-spike}
+  SPIKE_LAUNCHER_URL: ${SPIKE_LAUNCHER_URL:-http://host.docker.internal:47661}
+
+services:
+  nats:
+    image: nats:2.12-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    volumes:
+      - natsdata:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8222/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  temporal:
+    image: temporalio/temporal:1.5.1
+    command:
+      - server
+      - start-dev
+      - --db-filename
+      - /data/temporal.db
+      - --ip
+      - 0.0.0.0
+      - --ui-ip
+      - 0.0.0.0
+      - --ui-port
+      - "8233"
+    ports:
+      - "127.0.0.1:7233:7233"
+      - "127.0.0.1:8233:8233"
+    volumes:
+      - temporaldata:/data
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  edge:
+    build:
+      context: ../../factory/loop-worker
+      dockerfile: ../../deploy/spike/Dockerfile
+    command: ["serve", "--instance", "edge", "--host", "spikehost-a", "--webhook", "--nats", "--worker", "--ui"]
+    environment:
+      <<: *service-env
+      SPIKE_WEBHOOK_SECRET_FILE: /run/secrets/webhook-secret
+      SPIKE_UI_ADDR: 0.0.0.0:8090
+      SPIKE_UI_IN_CONTAINER: "1"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      # The UI is published on the host's loopback only. The webhook port 8080 has no host port.
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - edgestate:/state
+      - ${APP_KEY_HOST_PATH}:/run/secrets/app-key.pem:ro
+      - ${WEBHOOK_SECRET_HOST_PATH}:/run/secrets/webhook-secret:ro
+    depends_on:
+      nats:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: ../../factory/loop-worker
+      dockerfile: ../../deploy/spike/Dockerfile
+    command: ["serve", "--instance", "worker", "--host", "spikehost-b", "--worker"]
+    environment: *service-env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - workerstate:/state
+      - ${APP_KEY_HOST_PATH}:/run/secrets/app-key.pem:ro
+    depends_on:
+      temporal:
+        condition: service_healthy
+
+  tunnel:
+    image: cloudflare/cloudflared:2025.11.1
+    command: ["tunnel", "--no-autoupdate", "--config", "/etc/cloudflared/config.yml", "run"]
+    volumes:
+      - ${TUNNEL_CREDENTIALS_FILE}:/etc/cloudflared/credentials.json:ro
+      - ./cloudflared/config.yml:/etc/cloudflared/config.yml:ro
+    depends_on:
+      - edge
+
+volumes:
+  natsdata:
+  temporaldata:
+  edgestate:
+  workerstate:
