@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Tony Burns
+
+package activities
+
+import (
+	"context"
+	"testing"
+
+	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/sdk/client"
+
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
+)
+
+type fakeTC struct {
+	client.Client
+	err error
+}
+
+func (f fakeTC) SignalWorkflow(context.Context, string, string, string, interface{}) error {
+	return f.err
+}
+
+func TestSignalPR(t *testing.T) {
+	cases := []struct {
+		name    string
+		err     error
+		wantErr bool
+	}{
+		{"success", nil, false},
+		{"not found", serviceerror.NewNotFound("workflow not found for ID"), false},
+		{"already completed", serviceerror.NewNotFound("workflow execution already completed"), false},
+		{"unavailable", serviceerror.NewUnavailable("down"), true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := &A{TC: fakeTC{err: c.err}}
+			n, err := a.SignalPR(context.Background(), wf.Event{Repo: "o/r", PR: 7})
+			if (err != nil) != c.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, c.wantErr)
+			}
+			if !c.wantErr && n != 1 {
+				t.Fatalf("n = %d, want 1", n)
+			}
+		})
+	}
+}
