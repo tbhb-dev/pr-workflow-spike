@@ -256,6 +256,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 		return nil
 	}
 	verdictAt := map[string]string{} // head SHA -> verdict kind from an agent run
+	noteAt := map[string]string{}    // head SHA -> the review run's own note, the fix brief when GitHub holds no CHANGES_REQUESTED body
 
 	var lastHead string
 	var ciDeadline time.Time
@@ -379,6 +380,9 @@ func PR(ctx workflow.Context, in PRInput) error {
 				// A run cannot read GitHub, so the review text goes into the brief; no text, no fix run.
 				var body string
 				rerr := workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActReadReview, in.Repo, in.PR, st.HeadSHA).Get(ctx, &body)
+				if rerr == nil && body == "" {
+					body = noteAt[st.HeadSHA] // the review run posted a COMMENT (single identity), not CHANGES_REQUESTED
+				}
 				if rerr != nil || body == "" {
 					view.Stage = "needs_human"
 					setStage(ctx, view.Stage)
@@ -424,6 +428,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 			})
 			if res.Verdict != "" {
 				verdictAt[st.HeadSHA] = res.Verdict
+				noteAt[st.HeadSHA] = res.VerdictNote
 				note(fmt.Sprintf("verdict %s from %s ended the review step", res.Verdict, res.Key))
 				// One identity authors and posts here, and GitHub refuses its approval of its own PR, so the
 				// review lands as a comment at the head; the workflow's verdict is the gate (F22).

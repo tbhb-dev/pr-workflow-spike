@@ -276,3 +276,35 @@ func TestUnreadableReviewLaunchesNoFix(t *testing.T) {
 		})
 	}
 }
+
+// The model reviewer's BLOCK is posted as a comment, so GitHub holds no CHANGES_REQUESTED body; the fix brief
+// carries the review run's own note instead.
+func TestVerdictNoteIsTheFixBrief(t *testing.T) {
+	f := &fakeGH{read: func(n int) wf.PRState {
+		st := green("h1")
+		if n >= 5 {
+			st.Merged, st.Open = true, false
+		}
+		return st
+	}}
+	env := newEnv(t, f)
+	env.RegisterActivityWithOptions(func(context.Context, string, int, string) (string, error) { return "", nil },
+		activity.RegisterOptions{Name: wf.ActReadReview})
+	env.RegisterActivityWithOptions(func(context.Context, string, int, string, string, string) error { return nil },
+		activity.RegisterOptions{Name: wf.ActPostReview})
+	var brief string
+	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(func(_ workflow.Context, in RunWFInput) (wf.RunResult, error) {
+		if in.Run.Profile == wf.ProfileFix {
+			brief = in.Run.Brief
+			return wf.RunResult{Launched: true, OK: true}, nil
+		}
+		return wf.RunResult{Launched: true, OK: true, Verdict: wf.VerdictRequestChanges, VerdictNote: "rename Foo to Bar"}, nil
+	})
+	env.ExecuteWorkflow(PR, prInput())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(brief, "rename Foo to Bar") {
+		t.Fatalf("brief: %q", brief)
+	}
+}
