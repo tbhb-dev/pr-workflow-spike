@@ -23,3 +23,16 @@ func Make(s string) string {
 	}
 	return string(out)
 }
+
+// MakeN returns Make(s) cut to at most n characters, never ending in a hyphen.
+// It returns an empty string when n <= 0.
+func MakeN(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	out := Make(s)
+	if len(out) > n {
+		out = out[:n]
+	}
+	return strings.TrimRight(out, "-")
+}

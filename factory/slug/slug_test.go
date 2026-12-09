@@ -18,3 +18,27 @@ func TestMake(t *testing.T) {
 		}
 	}
 }
+
+func TestMakeN(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		n    int
+		want string
+	}{
+		{"shorter than n", "Hello, World!", 20, "hello-world"},
+		{"exact length", "Hello, World!", 11, "hello-world"},
+		{"cut mid word", "Hello, World!", 8, "hello-wo"},
+		{"cut leaves hyphen", "Hello, World!", 6, "hello"},
+		{"zero", "Hello", 0, ""},
+		{"negative", "Hello", -3, ""},
+		{"empty input", "", 5, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := MakeN(c.in, c.n); got != c.want {
+				t.Errorf("MakeN(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
+			}
+		})
+	}
+}
