@@ -3,6 +3,8 @@
 
 # Glossary
 
+This glossary defines the key terms used across the project so everyone reads them the same way.
+
 ## Queue
 
 A queue is an ordered list of pending work items. Items are added at the
