@@ -82,6 +82,8 @@ type PRView struct {
 	QuotaEvents int    // review runs that ended on a provider usage limit; not spent rounds (F18)
 	Unlaunched  int    // runs that never launched; not spent fixes (F17)
 	LastError   string // the last launch refusal or parking message
+	// Merge is the last local mergeability check, run after a push to the base branch.
+	Merge *wf.MergeCheck
 }
 
 const (
@@ -169,6 +171,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 	wake := workflow.GetSignalChannel(ctx, wf.SigEvent)
 	seen := in.Seen
 	pending := 0
+	pushed := "" // the base branch a push event named since the last mergeability check
 	drain := func() {
 		for {
 			var e wf.Event
@@ -179,6 +182,9 @@ func PR(ctx workflow.Context, in PRInput) error {
 			seen, dup = remember(seen, e.DeliveryID)
 			if !dup {
 				pending++
+				if e.Event == "push" {
+					pushed = e.Branch
+				}
 				view.Applied = append(view.Applied, e.DeliveryID)
 				// The effect of an event on a PR is to make us look again; head-SHA dedupe is the read itself.
 				_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActRecordApply, e.DeliveryID, workflow.GetInfo(ctx).WorkflowExecution.ID).Get(ctx, nil)
@@ -198,6 +204,9 @@ func PR(ctx workflow.Context, in PRInput) error {
 			seen, dup = remember(seen, e.DeliveryID)
 			if !dup {
 				pending++
+				if e.Event == "push" {
+					pushed = e.Branch
+				}
 				view.Applied = append(view.Applied, e.DeliveryID)
 				_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActRecordApply, e.DeliveryID, workflow.GetInfo(ctx).WorkflowExecution.ID).Get(ctx, nil)
 			}
@@ -278,6 +287,22 @@ func PR(ctx workflow.Context, in PRInput) error {
 			view.Stage = map[bool]string{true: "merged", false: "closed"}[st.Merged]
 			setStage(ctx, view.Stage)
 			return nil
+		}
+		// A push to the base branch: check locally whether this PR still merges. GitHub's MergeableState stays
+		// the reconcile source; this check names the conflicting files without spending the GitHub budget.
+		if pushed != "" {
+			b := pushed
+			pushed = ""
+			if b == st.BaseRef && workflow.GetVersion(ctx, "merge-check", workflow.DefaultVersion, 1) >= 1 {
+				var mc wf.MergeCheck
+				req := wf.MergeCheckRequest{Repo: in.Repo, PR: in.PR, BaseRef: st.BaseRef, HeadSHA: st.HeadSHA}
+				if err := workflow.ExecuteActivity(act(ctx, "loops-github", 5*time.Minute, 0, 3), wf.ActCheckMergeable, req).Get(ctx, &mc); err != nil {
+					view.Merge = nil
+					log.Warn("merge check failed", "error", err)
+				} else {
+					view.Merge = &mc
+				}
+			}
 		}
 		if st.HeadSHA != lastHead {
 			lastHead = st.HeadSHA

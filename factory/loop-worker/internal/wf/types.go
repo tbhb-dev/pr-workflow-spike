@@ -27,6 +27,7 @@ const (
 	ActReadIssue          = "ReadIssue"
 	ActOpenPR             = "OpenPR"
 	ActClassifyFailedJobs = "ClassifyFailedJobs"
+	ActCheckMergeable     = "CheckMergeable"
 	// Intake and liveness.
 	ActEnsureAdmission = "EnsureAdmission"
 	ActAlive           = "AliveWorkflows"
@@ -240,4 +241,20 @@ type JobClass struct {
 	Rerunnable bool
 	Rule       string
 	Evidence   string
+}
+
+// MergeCheckRequest is CheckMergeable's input: the PR's head against the base branch a push just moved.
+type MergeCheckRequest struct {
+	Repo    string
+	PR      int
+	BaseRef string
+	HeadSHA string
+}
+
+// MergeCheck is what CheckMergeable returns. Skipped means the PR's changed paths do not overlap the paths
+// the base changed since the merge base, so no merge was tried.
+type MergeCheck struct {
+	Skipped  bool
+	Conflict bool
+	Files    []string // the conflicting paths
 }

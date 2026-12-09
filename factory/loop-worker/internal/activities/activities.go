@@ -269,6 +269,10 @@ func (a *A) SignalPR(ctx context.Context, ev wf.Event) (int, error) {
 			return 0, err
 		}
 		for _, p := range prs {
+			// A push moves one branch: only the PRs based on it can have changed mergeability.
+			if ev.Event == "push" && p.BaseRef != ev.Branch {
+				continue
+			}
 			if strings.HasPrefix(p.HeadRef, "agent/") {
 				targets = append(targets, p.Number)
 			}
