@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+# Public policy for the spike repo: gitleaks' default rules, plus an allowlist for build output.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Untracked build output, tool caches, and scratch space"
+paths = [
+  '''^bazel-[^/]+/''',
+  '''^\.worktrees/''',
+  '''(^|/)__pycache__/''',
+]
