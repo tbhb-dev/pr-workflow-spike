@@ -36,7 +36,7 @@ Three things are **not** in place, and the PR workflow cannot run until they are
    `safe_ruleset_rule` in `factory/cli/src/tbhbdev/admin/policy/ruleset.py` knows only `deletion`, `non_fast_forward`,
    `required_linear_history`, `required_signatures`, `pull_request` and `required_status_checks`). It also refuses a
    `branch_name_pattern` rule for the `agent/` prefix. The sibling private repo `tbhbdev-private` has no `merge_queue`
-   rule either, so a private repo may not offer a merge queue on this plan. That is unchecked.
+   rule either, so a private repo can't have one here: the org is on the Team plan, and GitHub offers merge queues on private org repos only with Enterprise Cloud.
 2. **No CI workflow.** The admin App gets 403 `Resource not accessible by integration` on `.github/workflows/ci.yml`
    (no `workflows` permission). The file is ready in the vault spike folder, `pending/ci.yml`.
 3. **Actions billing unread.** The admin route refuses billing endpoints (`paid_feature`), so the $0 spending limit
