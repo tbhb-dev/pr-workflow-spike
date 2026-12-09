@@ -712,6 +712,16 @@ type reviewBound struct {
 
 const maxEmptyReconciles = 3
 
+// appliedAt reports whether a review verdict was already applied at head, whichever path applied it.
+func appliedAt(applied []string, head string) bool {
+	for _, k := range applied {
+		if strings.HasPrefix(k, "review:") && strings.HasSuffix(k, "@"+head) {
+			return true
+		}
+	}
+	return false
+}
+
 // runReview is runChild for a review: an agent verdict for this run ends the step. The child is
 // cancelled (RunHarness kills the agent on cancellation) and the result carries the verdict.
 // With rb set the wait has a deadline (T.ReviewWait, the p95 of a review run). At expiry ReconcileReview reads
@@ -729,9 +739,21 @@ func runReview(ctx workflow.Context, in PRInput, ri wf.RunInput, verdicts workfl
 	var verdict, vnote string
 	done := false
 	wait, empty, lastSeen := in.T.ReviewWait, 0, ""
+	// One timer per arming period: a signal for another run must not restart the deadline.
+	var timer workflow.Future
+	var tcancel workflow.CancelFunc
+	defer func() {
+		if tcancel != nil {
+			tcancel()
+		}
+	}()
 	for !done && verdict == "" {
 		expired := false
-		tctx, tcancel := workflow.WithCancel(ctx)
+		if rb != nil && wait > 0 && timer == nil { // a zero T.ReviewWait leaves the wait unbounded
+			var tctx workflow.Context
+			tctx, tcancel = workflow.WithCancel(ctx)
+			timer = workflow.NewTimer(tctx, wait)
+		}
 		sel := workflow.NewSelector(ctx)
 		sel.AddFuture(child, func(f workflow.Future) { err = f.Get(ctx, &res); done = true })
 		sel.AddReceive(verdicts, func(c workflow.ReceiveChannel, _ bool) {
@@ -741,19 +763,21 @@ func runReview(ctx workflow.Context, in PRInput, ri wf.RunInput, verdicts workfl
 				verdict, vnote = s.Kind, s.Note
 			}
 		})
-		if rb != nil && wait > 0 { // a zero T.ReviewWait leaves the wait unbounded
-			sel.AddFuture(workflow.NewTimer(tctx, wait), func(workflow.Future) { expired = true })
+		if timer != nil {
+			sel.AddFuture(timer, func(workflow.Future) { expired = true })
 		}
 		sel.Select(ctx)
-		tcancel()
 		if !expired {
 			continue
 		}
+		timer = nil // re-armed (with the doubled wait) on the next iteration
 		var rr wf.ReviewReconcile
 		rerr := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 3), wf.ActReconcileReview, in.Repo, in.PR, rb.head).Get(ctx, &rr)
 		if rerr == nil && rr.Found {
-			var dup bool
-			if *rb.applied, dup = remember(*rb.applied, wf.DedupeKey("review", strconv.FormatInt(rr.ReviewID, 10), rb.head)); !dup {
+			// A review applied at this head, by signal (keyed by run) or by reconcile (keyed by review id), is
+			// not this run's verdict: the signal path never learns the GitHub review id, so match on the head.
+			if !appliedAt(*rb.applied, rb.head) {
+				*rb.applied, _ = remember(*rb.applied, wf.DedupeKey("review", strconv.FormatInt(rr.ReviewID, 10), rb.head))
 				verdict, vnote = rr.Verdict, rr.Note // as if the signal had arrived
 				rb.verdicts[ri.Key] = verdict
 				continue

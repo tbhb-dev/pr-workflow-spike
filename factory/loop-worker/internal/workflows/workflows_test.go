@@ -510,3 +510,15 @@ func TestEmptyReconcilesEscalate(t *testing.T) {
 		t.Fatalf("reconciles=%d comments=%d comment=%q", *reconciles, comments, comment)
 	}
 }
+
+// A review applied by signal (keyed by run) is found by a later reconcile at the same head, though the
+// reconcile knows only the GitHub review id; another head is unaffected.
+func TestAppliedAtMatchesSignalKeyedReview(t *testing.T) {
+	applied, _ := remember(nil, wf.DedupeKey("review", "run-A", "h1"))
+	if !appliedAt(applied, "h1") {
+		t.Fatal("a review applied by signal at h1 must be found at h1")
+	}
+	if appliedAt(applied, "h2") {
+		t.Fatal("a review at h1 says nothing about h2")
+	}
+}
