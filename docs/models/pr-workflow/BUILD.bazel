@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+load("//bazel/formal:defs.bzl", "tla_model_check_test")
+
+# The PR workflow specification, one check per configuration. The design
+# configurations must hold. Each seeded bug must produce the counterexample
+# named here, so a check that stops finding its bug fails the build.
+# design_cap_safety takes about 90 s and design_liveness minutes: both are
+# size large with a long timeout.
+
+tla_model_check_test(
+    name = "pr_workflow_design_safety_test",
+    config = "specs/tla/design_safety.cfg",
+    expect = "ok",
+    spec = "specs/tla/PRWorkflow.tla",
+)
+
+tla_model_check_test(
+    name = "pr_workflow_design_cap_safety_test",
+    size = "large",
+    timeout = "long",
+    config = "specs/tla/design_cap_safety.cfg",
+    expect = "ok",
+    spec = "specs/tla/PRWorkflow.tla",
+)
+
+tla_model_check_test(
+    name = "pr_workflow_design_liveness_test",
+    size = "large",
+    timeout = "long",
+    config = "specs/tla/design_liveness.cfg",
+    expect = "ok",
+    spec = "specs/tla/PRWorkflow.tla",
+)
+
+tla_model_check_test(
+    name = "pr_workflow_design_main_test",
+    config = "specs/tla/design_main.cfg",
+    depth = 10,
+    distinct_states = 114,
+    expect = "ok",
+    spec = "specs/tla/PRWorkflow.tla",
+)
+
+tla_model_check_test(
+    name = "pr_workflow_bug_f17_test",
+    config = "specs/tla/bug_f17.cfg",
+    expect = "invariant",
+    spec = "specs/tla/PRWorkflow.tla",
+    violates = "FixCountsLaunched",
+)
+
+tla_model_check_test(
+    name = "pr_workflow_bug_f22_test",
+    config = "specs/tla/bug_f22.cfg",
+    expect = "invariant",
+    spec = "specs/tla/PRWorkflow.tla",
+    violates = "MergeNeedsGO",
+)
+
+tla_model_check_test(
+    name = "pr_workflow_bug_f22_app_test",
+    config = "specs/tla/bug_f22_app.cfg",
+    expect = "property",
+    spec = "specs/tla/PRWorkflow.tla",
+    violates = "PRTerminates",
+)
+
+tla_model_check_test(
+    name = "pr_workflow_bug_f24_test",
+    config = "specs/tla/bug_f24.cfg",
+    expect = "property",
+    spec = "specs/tla/PRWorkflow.tla",
+    violates = "TerminatedFrees",
+)
+
+tla_model_check_test(
+    name = "pr_workflow_bug_race_test",
+    config = "specs/tla/bug_race.cfg",
+    expect = "invariant",
+    spec = "specs/tla/PRWorkflow.tla",
+    violates = "UniqueIntake",
+)
+
+tla_model_check_test(
+    name = "pr_workflow_bug_reuse_test",
+    config = "specs/tla/bug_reuse.cfg",
+    expect = "invariant",
+    spec = "specs/tla/PRWorkflow.tla",
+    violates = "UniqueBuild",
+)
+
+tla_model_check_test(
+    name = "pr_workflow_bug_revert_test",
+    config = "specs/tla/bug_revert.cfg",
+    expect = "invariant",
+    spec = "specs/tla/PRWorkflow.tla",
+    violates = "NoAutoRevert",
+)
+
+tla_model_check_test(
+    name = "pr_workflow_bug_rerun_all_test",
+    config = "specs/tla/bug_rerun_all.cfg",
+    expect = "invariant",
+    spec = "specs/tla/PRWorkflow.tla",
+    violates = "RerunOnlyFlakes",
+)

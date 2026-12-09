@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright Tony Burns -->
+
 # PR workflow: intake and main step
 
 Property records for the PR workflow spike, in the shape the Go testing standard asks for (`go-testing-001`): each record names its kind, its assumptions, a reachable witness, and the check that can falsify it. The scope is the intake (an issue becomes one Build and one PR), the PR parent (CI, fix, review, merge), and the main step after the merge. The TLA+ model covers all three. The Go tests cover the PR parent only, because the PR parent is the one part of the workflow whose behavior a generated sequence can drive.
