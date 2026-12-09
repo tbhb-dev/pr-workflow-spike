@@ -54,6 +54,14 @@ func newPRModel(react bool, t config.Timeouts) *prModel {
 	return &prModel{react: react, T: t, stage: "start", verdicts: map[string]string{}, verdictAt: map[string]string{}, awaiting: "read"}
 }
 
+// fixLimit is the spike's limit of 3 fix runs (the design says 2: F16). The seed "fix-limit-4" is off by one.
+func (m *prModel) fixLimit() int {
+	if m.seed == "fix-limit-4" {
+		return 4
+	}
+	return 3
+}
+
 func (m *prModel) project() proj {
 	return proj{m.stage, m.head, m.fixes, m.bases, m.reviews, m.runs, m.quota, m.unlaunched, m.children, fmt.Sprint(m.verdicts)}
 }
@@ -149,7 +157,7 @@ func (m *prModel) read(st wf.PRState, now time.Time) []string {
 	}
 	switch st.CI {
 	case "failure":
-		if m.fixes >= 3 {
+		if m.fixes >= m.fixLimit() {
 			m.stage = "needs_human"
 			m.fail("FixLimit")
 			return []string{"comment"}
@@ -168,7 +176,7 @@ func (m *prModel) read(st wf.PRState, now time.Time) []string {
 	// CI is green at this head.
 	if st.BlockedAtHead || m.verdictAt[st.HeadSHA] == wf.VerdictRequestChanges {
 		m.stage = "changes_requested"
-		if m.fixes >= 3 {
+		if m.fixes >= m.fixLimit() {
 			return m.fail("FixLimit")
 		}
 		m.fixes++
