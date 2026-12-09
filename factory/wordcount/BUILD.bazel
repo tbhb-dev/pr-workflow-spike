@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "wordcount",
+    srcs = glob(["src/wordcount/*.py"]),
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "test_count",
+    size = "small",
+    srcs = ["tests/test_count.py"],
+    main = "tests/test_count.py",
+    deps = [":wordcount"],
+)
