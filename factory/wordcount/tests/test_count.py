@@ -13,6 +13,13 @@ class CountWords(unittest.TestCase):
     def test_empty(self) -> None:
         self.assertEqual(count_words(""), 0)
 
+    def test_punctuation_only_tokens(self) -> None:
+        self.assertEqual(count_words("hello -- world"), 2)
+        self.assertEqual(count_words("-- ... !?"), 0)
+
+    def test_punctuation_inside_words(self) -> None:
+        self.assertEqual(count_words("don't a1 -x-"), 3)
+
     def test_none(self) -> None:
         self.assertEqual(count_words(None), 0)
 
