@@ -2,6 +2,15 @@
 // Copyright Tony Burns
 
 // Package slug turns titles into URL-safe slugs.
+//
+// Make applies these rules:
+//   - The input is lowercased.
+//   - Only the ASCII letters a-z and digits 0-9 are kept.
+//   - Every other character, including non-ASCII letters, is a separator.
+//   - A run of separators becomes a single hyphen.
+//   - Leading and trailing separators are dropped, so the result never
+//     starts or ends with a hyphen.
+//   - An input with no letters or digits gives the empty string.
 package slug
 
 import "strings"
