@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/model"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/redeliver"
 )
 
 // StreamSummary is a one-line view of the JetStream stream and the service's consumer.
@@ -34,6 +35,10 @@ type Deps struct {
 	Events     func(n int) []model.EventRecord
 	Workers    func(ctx context.Context) []model.WorkerStatus
 	Stream     func(ctx context.Context) (StreamSummary, error)
+
+	// Redeliveries and RedeliveryCount are nil on an instance that does not redeliver webhooks.
+	Redeliveries    func(n int) []redeliver.Record
+	RedeliveryCount func() int
 }
 
 const csp = "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -122,7 +127,11 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 {{define "deliveries"}}{{template "head" .}}
 <table><tr><th>Received</th><th>ID</th><th>Event</th><th>Action</th><th>Repo</th><th>PR</th><th>Verified</th><th>Published</th><th>Duplicate</th><th>Note</th></tr>
 {{range .Rows}}<tr><td>{{ts .ReceivedAt}}</td><td>{{.ID}}</td><td>{{.Event}}</td><td>{{.Action}}</td><td>{{.Repo}}</td><td>{{.PR}}</td><td>{{.Verified}}</td><td>{{.Published}}</td><td>{{.Duplicate}}</td><td>{{.Note}}</td></tr>
-{{else}}<tr><td colspan="10" class="muted">none</td></tr>{{end}}</table>{{template "foot"}}{{end}}
+{{else}}<tr><td colspan="10" class="muted">none</td></tr>{{end}}</table>
+<h2>Redeliveries ({{.RedeliveryCount}})</h2>
+<table><tr><th>At</th><th>GitHub delivery</th><th>GUID</th><th>Event</th><th>Failed status</th><th>Result</th></tr>
+{{range .Redeliveries}}<tr class="{{if .Err}}bad{{else}}ok{{end}}"><td>{{ts .At}}</td><td>{{.ID}}</td><td>{{.GUID}}</td><td>{{.Event}}</td><td>{{.StatusCode}}</td><td>{{if .Err}}{{.Err}}{{else}}redelivered{{end}}</td></tr>
+{{else}}<tr><td colspan="6" class="muted">none</td></tr>{{end}}</table>{{template "foot"}}{{end}}
 
 {{define "events"}}{{template "head" .}}
 <p>{{if .StreamOK}}stream: {{.Stream.Messages}} messages, {{.Stream.Consumers}} consumers; consumer {{.Stream.Consumer}}: {{.Stream.AckPending}} ack pending, {{.Stream.Redelivered}} redelivered{{else}}<span class="muted">stream summary unavailable</span>{{end}}</p>
@@ -242,11 +251,20 @@ func (s *server) deliveries(w http.ResponseWriter, _ *http.Request) {
 	if s.d.Deliveries != nil {
 		rows = s.d.Deliveries(100)
 	}
-	render(w, "deliveries", struct {
-		Title string
-		Err   string
-		Rows  []model.Delivery
-	}{"Deliveries", "", rows})
+	data := struct {
+		Title           string
+		Err             string
+		Rows            []model.Delivery
+		Redeliveries    []redeliver.Record
+		RedeliveryCount int
+	}{Title: "Deliveries", Rows: rows}
+	if s.d.Redeliveries != nil {
+		data.Redeliveries = s.d.Redeliveries(100)
+	}
+	if s.d.RedeliveryCount != nil {
+		data.RedeliveryCount = s.d.RedeliveryCount()
+	}
+	render(w, "deliveries", data)
 }
 
 func (s *server) events(w http.ResponseWriter, r *http.Request) {
