@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+---
+name: ci
+
+# Modeled on tbhbdev's ci.yml: pull_request and merge_group, one aggregate `conclusion` job that
+# always reports (the merge queue waits for it), no push trigger (merge_group gates main).
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  merge_group:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Show the runner
+        run: echo "runner_name=$RUNNER_NAME"
+
+      - name: Preflight
+        env:
+          BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_ref || github.head_ref }}
+        run: bash tools/preflight.sh "$BASE" "$HEAD_REF"
+
+  bazel:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up the toolchain
+        uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d  # v5.2.9
+
+      - name: Select affected targets
+        id: affected
+        env:
+          BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+        run: |
+          bash tools/affected-targets.sh "$BASE" > "$RUNNER_TEMP/targets.txt"
+          if grep -qx ALL "$RUNNER_TEMP/targets.txt"; then
+            echo '//...' > "$RUNNER_TEMP/targets.txt"
+          fi
+          echo "count=$(grep -c . "$RUNNER_TEMP/targets.txt" || true)" >> "$GITHUB_OUTPUT"
+          echo 'Affected targets:'; cat "$RUNNER_TEMP/targets.txt"
+
+      - name: Bazel test of affected targets
+        if: steps.affected.outputs.count != '0'
+        run: bazelisk test --config=ci --build_tests_only --target_pattern_file="$RUNNER_TEMP/targets.txt"
+
+  # The one required check. It always runs, so a change with no affected targets still reports.
+  conclusion:
+    name: conclusion
+    if: always()
+    needs: [preflight, bazel]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any needed job did not succeed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS"
+          if echo "$NEEDS" | grep -Eq '"result": "(failure|cancelled|skipped)"'; then
+            echo '::error::a needed job did not succeed'; exit 1
+          fi
