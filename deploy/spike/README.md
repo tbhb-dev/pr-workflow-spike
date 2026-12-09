@@ -57,6 +57,25 @@ The rule for a change that alters command order for histories that may still be 
 versioning so open workflows finish on the old build (see "Build ids and deploy"). Replay tests catch the first
 kind of break only for the histories in the repo, so a new kind of workflow path needs a new golden history.
 
+## Bounded waits
+
+Every wait in workflow code has a deadline whose expiry does something. At expiry the workflow runs a reconcile
+activity that reads the source of truth. If the source shows the event happened, the workflow proceeds as if the
+signal had arrived; if not, it re-arms with doubled length, and after 3 empty reconciles it escalates (a PR comment
+saying what was seen). Events carry a dedupe key, `event:sourceID@headSHA` (`wf.DedupeKey`); the workflow keeps the
+applied keys and ignores repeats, so a review delivered by signal, redelivered, and found by a reconcile advances the PR once.
+`TestEveryWaitHasATimer` fails on a workflow function that waits with no timer; the functions it still lists as
+`unbounded` are the gaps below. Deadlines are sized from each wait's expected p95 and set in `config.Timeouts`
+(`SPIKE_T_<NAME>`).
+
+| Wait | Signal | Source of truth | Reconcile reader | Deadline |
+| --- | --- | --- | --- | --- |
+| PR sleeps between reads (CI, queue, fixes) | `event` (webhook delivery) | GitHub PR state, check runs, merge queue | `ReadPR` on every wake | `Reconcile`, 15 min |
+| Review step (`runReview`) | `agent` verdict (approve, request-changes) | GitHub reviews at the head SHA | `ReconcileReview` | `ReviewWait`, 30 min, doubled per empty read, 3 reads |
+| Run child (`runChild`, `Build`, `Probe`) | none (child result) | Temporal heartbeats of the agent run | none yet (gap) | `RunDeadline`, 90 min, inside the child only |
+| Intake admission and build (`Intake`) | `admitted`, `intake_cancel` | GitHub issue labels | none yet (gap) | none yet (gap) |
+| Repo router and cap singletons (`Router`, `Cap`) | `event`, `release_slot` | webhook feed; lease table | `Cap` sweep timer; none for `Router` | by design unbounded |
+
 ## Build ids and deploy (native stack)
 
 Workers use Temporal worker deployment versioning (SDK `DeploymentOptions`, deployment `spike-loop`, build id

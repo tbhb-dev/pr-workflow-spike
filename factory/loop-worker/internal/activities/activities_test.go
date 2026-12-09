@@ -72,3 +72,20 @@ func TestLatestReviewBody(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestReconcileReviewReadsTheHead(t *testing.T) {
+	revs := []ghclient.Review{
+		{ID: 1, State: "CHANGES_REQUESTED", CommitID: "h1", Body: "old"},
+		{ID: 2, State: "COMMENTED", CommitID: "h2"},
+		{ID: 3, State: "APPROVED", CommitID: "h2", Body: "ok"},
+	}
+	if got := reconcileReview(revs, "h2"); !got.Found || got.ReviewID != 3 || got.Verdict != wf.VerdictApprove {
+		t.Fatalf("h2: %+v", got)
+	}
+	if got := reconcileReview(revs, "h1"); !got.Found || got.Verdict != wf.VerdictRequestChanges {
+		t.Fatalf("h1: %+v", got)
+	}
+	if got := reconcileReview(revs, "h3"); got.Found || got.Seen == "" {
+		t.Fatalf("h3: %+v", got)
+	}
+}

@@ -22,6 +22,7 @@ const (
 	ActSignalPR           = "SignalPR"
 	ActComment            = "Comment"
 	ActReadReview         = "ReadReview"
+	ActReconcileReview    = "ReconcileReview"
 	ActPostReview         = "PostReview"
 	ActRecordApply        = "RecordApplied"
 	ActReadIssue          = "ReadIssue"
@@ -189,6 +190,19 @@ const (
 	VerdictApprove        = "approve"
 	VerdictRequestChanges = "request-changes"
 )
+
+// DedupeKey names one event: its type, the id the source gave it (a review id, a check run id, an agent run key)
+// and the head SHA it is about. A workflow keeps the keys it has applied and ignores a repeat.
+func DedupeKey(event, sourceID, head string) string { return event + ":" + sourceID + "@" + head }
+
+// ReviewReconcile is what ReconcileReview reads from GitHub: the latest verdict-bearing review at a head.
+type ReviewReconcile struct {
+	Found    bool
+	ReviewID int64
+	Verdict  string // VerdictApprove or VerdictRequestChanges
+	Note     string
+	Seen     string // what the read saw, for the escalation message
+}
 
 // StepRequest is a command run on the claimed host, inside the branch's workspace.
 type StepRequest struct {
