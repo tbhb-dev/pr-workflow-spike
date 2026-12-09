@@ -195,6 +195,32 @@ func TestRunIdentityMintedAndEnded(t *testing.T) {
 			t.Errorf("bearer written to %s", f)
 		}
 	}
+	// a run the workflow cancels (Kill) is ended at once, before any exit file exists
+	if err := l.Launch(context.Background(), Spec{Name: "spike-id3", Host: "spikehost-a", Model: "m", Profile: "review", Ref: "main", RunKey: "o/r/6/review/1-9"}); err != nil {
+		t.Fatal(err)
+	}
+	id3 := "spiffe://tbhb.dev/spikehost-a/run/spike-id3"
+	var tok3 string
+	for i := 0; i < 50 && tok3 == ""; i++ {
+		if b, err := os.ReadFile(filepath.Join(l.State, "runs", "spike-id3", "seen-env")); err == nil {
+			for _, ln := range strings.Split(string(b), "\n") {
+				tok3 = strings.TrimPrefix(ln, "SPIKE_RUN_TOKEN=")
+				if strings.HasPrefix(ln, "SPIKE_RUN_TOKEN=") {
+					break
+				}
+				tok3 = ""
+			}
+		} else {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if _, err := l.Identities.Resolve(id3, tok3); err != nil {
+		t.Fatalf("before kill: %v", err)
+	}
+	_ = l.Kill(context.Background(), "spike-id3")
+	if _, err := l.Identities.Resolve(id3, tok3); !errors.Is(err, runid.ErrEnded) {
+		t.Fatalf("after kill: %v", err)
+	}
 	// a key that names no step is refused before anything starts, and leaves no identity behind
 	err = l.Launch(context.Background(), Spec{Name: "spike-id2", Host: "spikehost-a", Model: "m", Profile: "review", Ref: "main", RunKey: "nonsense"})
 	if !errors.Is(err, ErrRejected) {

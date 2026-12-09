@@ -483,6 +483,11 @@ func (l *Local) Kill(_ context.Context, name string) error {
 	if !ok {
 		return nil
 	}
+	if l.Identities != nil {
+		// Killing the process group takes the supervisor down before it writes the exit file, so end the
+		// identity here: a cancelled run can no longer report.
+		_ = l.Identities.End(name)
+	}
 	if alive(m.Pid) {
 		_ = syscall.Kill(-m.Pid, syscall.SIGTERM)
 	}
