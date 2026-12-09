@@ -31,6 +31,7 @@ type Timeouts struct {
 	RunDeadline          time.Duration // profile time limit plus the grace
 	Refusal              time.Duration // K: 5 min after a refused reservation
 	Liveness             time.Duration // F24: how often reservations and leases are checked against their workflows
+	ReviewWait           time.Duration // P: p95 of a review run (30 min); then reconcile against GitHub reviews
 	Redeliver            time.Duration // how often failed webhook deliveries are redelivered
 }
 
@@ -164,6 +165,7 @@ func Parse(args []string) (*Config, error) {
 		RunDeadline:          dur("RUN_DEADLINE", 90*time.Minute),
 		Refusal:              dur("REFUSAL", 5*time.Minute),
 		Liveness:             dur("LIVENESS", 30*time.Second),
+		ReviewWait:           dur("REVIEW_WAIT", 30*time.Minute),
 		Redeliver:            dur("REDELIVER", 60*time.Second),
 	}
 	if c.StateDir == "" {

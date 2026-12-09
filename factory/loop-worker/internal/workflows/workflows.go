@@ -148,6 +148,10 @@ func PR(ctx workflow.Context, in PRInput) error {
 	view.Verdicts = map[string]string{}
 	verdictCh := workflow.NewBufferedChannel(ctx, 16)
 	react := workflow.GetVersion(ctx, "agent-react", workflow.DefaultVersion, 1) >= 1
+	// bounded: every wait has a deadline that reconciles against the source of truth, and agent verdicts are
+	// deduped by key (event type + source id + head SHA).
+	bounded := workflow.GetVersion(ctx, "bounded-waits", workflow.DefaultVersion, 1) >= 1
+	var applied []string // dedupe keys of the events already applied
 	if workflow.GetVersion(ctx, "agent-signal", workflow.DefaultVersion, 1) >= 1 {
 		ach := workflow.GetSignalChannel(ctx, wf.SigAgent)
 		workflow.Go(ctx, func(gctx workflow.Context) {
@@ -159,6 +163,12 @@ func PR(ctx workflow.Context, in PRInput) error {
 					view.Agent = view.Agent[len(view.Agent)-maxAgent:]
 				}
 				if react && (s.Kind == wf.VerdictApprove || s.Kind == wf.VerdictRequestChanges) {
+					if bounded {
+						var dup bool
+						if applied, dup = remember(applied, wf.DedupeKey("review", s.Run, view.Head)); dup {
+							continue // a redelivery of a verdict already applied
+						}
+					}
 					view.Verdicts[s.Run] = s.Kind
 					if s.Run == view.Active {
 						verdictCh.Send(gctx, s)
@@ -228,7 +238,11 @@ func PR(ctx workflow.Context, in PRInput) error {
 		var res wf.RunResult
 		var err error
 		if react && ri.Profile == wf.ProfileReview {
-			res, err = runReview(ctx, in, ri, verdictCh)
+			var rb *reviewBound
+			if bounded {
+				rb = &reviewBound{head: view.Head, applied: &applied}
+			}
+			res, err = runReview(ctx, in, ri, verdictCh, rb)
 		} else {
 			res, err = runChild(ctx, in, ri)
 		}
@@ -512,9 +526,21 @@ func runChild(ctx workflow.Context, in PRInput, ri wf.RunInput) (wf.RunResult, e
 	return res, err
 }
 
+// reviewBound is the deadline-and-reconcile state of a review wait: the head the review is about and the
+// workflow's set of applied dedupe keys.
+type reviewBound struct {
+	head    string
+	applied *[]string
+}
+
+const maxEmptyReconciles = 3
+
 // runReview is runChild for a review: an agent verdict for this run ends the step. The child is
 // cancelled (RunHarness kills the agent on cancellation) and the result carries the verdict.
-func runReview(ctx workflow.Context, in PRInput, ri wf.RunInput, verdicts workflow.ReceiveChannel) (wf.RunResult, error) {
+// With rb set the wait has a deadline (T.ReviewWait, the p95 of a review run). At expiry ReconcileReview reads
+// the PR's reviews: a review at the head ends the step as if its signal had arrived, otherwise the deadline
+// re-arms with doubled length, and after maxEmptyReconciles empty reads the step escalates with what was seen.
+func runReview(ctx workflow.Context, in PRInput, ri wf.RunInput, verdicts workflow.ReceiveChannel, rb *reviewBound) (wf.RunResult, error) {
 	ri.Repo, ri.PR = in.Repo, in.PR
 	cctx, cancel := workflow.WithCancel(ctx)
 	defer cancel()
@@ -525,17 +551,47 @@ func runReview(ctx workflow.Context, in PRInput, ri wf.RunInput, verdicts workfl
 	var err error
 	var verdict, vnote string
 	done := false
-	sel := workflow.NewSelector(ctx)
-	sel.AddFuture(child, func(f workflow.Future) { err = f.Get(ctx, &res); done = true })
-	sel.AddReceive(verdicts, func(c workflow.ReceiveChannel, _ bool) {
-		var s wf.AgentSignal
-		c.Receive(ctx, &s)
-		if s.Run == ri.Key {
-			verdict, vnote = s.Kind, s.Note
-		}
-	})
+	wait, empty, lastSeen := in.T.ReviewWait, 0, ""
 	for !done && verdict == "" {
+		expired := false
+		tctx, tcancel := workflow.WithCancel(ctx)
+		sel := workflow.NewSelector(ctx)
+		sel.AddFuture(child, func(f workflow.Future) { err = f.Get(ctx, &res); done = true })
+		sel.AddReceive(verdicts, func(c workflow.ReceiveChannel, _ bool) {
+			var s wf.AgentSignal
+			c.Receive(ctx, &s)
+			if s.Run == ri.Key {
+				verdict, vnote = s.Kind, s.Note
+			}
+		})
+		if rb != nil && wait > 0 { // a zero T.ReviewWait leaves the wait unbounded
+			sel.AddFuture(workflow.NewTimer(tctx, wait), func(workflow.Future) { expired = true })
+		}
 		sel.Select(ctx)
+		tcancel()
+		if !expired {
+			continue
+		}
+		var rr wf.ReviewReconcile
+		rerr := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 3), wf.ActReconcileReview, in.Repo, in.PR, rb.head).Get(ctx, &rr)
+		if rerr == nil && rr.Found {
+			var dup bool
+			if *rb.applied, dup = remember(*rb.applied, wf.DedupeKey("review", ri.Key, rb.head)); !dup {
+				verdict, vnote = rr.Verdict, rr.Note // as if the signal had arrived
+			}
+			continue // a dup means the signal is already in the channel
+		}
+		if rerr != nil {
+			rr.Seen = "reconcile failed: " + rerr.Error()
+		}
+		lastSeen = rr.Seen
+		if empty++; empty >= maxEmptyReconciles {
+			msg := fmt.Sprintf("No review arrived for %s after %d reconciles; last read: %s.", ri.Key, empty, lastSeen)
+			_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActComment, in.Repo, in.PR, msg).Get(ctx, nil)
+			cancel()
+			return wf.RunResult{Key: ri.Key, Launched: true, Detail: msg}, temporal.NewApplicationError(msg, "ReviewStalled")
+		}
+		wait *= 2
 	}
 	if verdict != "" && !done {
 		cancel()

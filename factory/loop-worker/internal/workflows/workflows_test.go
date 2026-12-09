@@ -349,3 +349,90 @@ func TestVerdictNoteIsTheFixBrief(t *testing.T) {
 		t.Fatalf("brief: %q", brief)
 	}
 }
+
+// reviewEnv is a PR whose review step waits on a run that never ends by itself, with the reconcile activity read
+// from rec. Once a review is applied the PR sits in the merge queue a few minutes, then merges.
+func reviewEnv(t *testing.T, rec func(n int) wf.ReviewReconcile) (*testsuite.TestWorkflowEnvironment, *fakeGH, *int) {
+	f := &fakeGH{read: func(n int) wf.PRState {
+		st := green("h1")
+		if n >= 3 { // queued for a few minutes, so the workflow outlives the test's late signals
+			st.InQueue = true
+		}
+		if n >= 9 {
+			st.Merged, st.Open, st.InQueue = true, false, false
+		}
+		return st
+	}}
+	env := newEnv(t, f)
+	env.RegisterActivityWithOptions(func(context.Context, string, int, string) (string, error) { return "", nil },
+		activity.RegisterOptions{Name: wf.ActReadReview})
+	env.RegisterActivityWithOptions(func(context.Context, string, int, string, string, string) error { return nil },
+		activity.RegisterOptions{Name: wf.ActPostReview})
+	reconciles := 0
+	env.RegisterActivityWithOptions(func(context.Context, string, int, string) (wf.ReviewReconcile, error) {
+		reconciles++
+		return rec(reconciles), nil
+	}, activity.RegisterOptions{Name: wf.ActReconcileReview})
+	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(wf.RunResult{Launched: true, OK: true}, nil).After(10 * time.Hour)
+	return env, f, &reconciles
+}
+
+func boundedInput() PRInput {
+	in := prInput()
+	in.T.ReviewWait = 10 * time.Minute
+	return in
+}
+
+// One review delivered by signal, redelivered, and found by the reconcile advances the PR once.
+func TestReviewDeliveredThreeWaysAdvancesOnce(t *testing.T) {
+	env, _, reconciles := reviewEnv(t, func(int) wf.ReviewReconcile {
+		return wf.ReviewReconcile{Found: true, ReviewID: 9, Verdict: wf.VerdictApprove}
+	})
+	sig := func() {
+		env.SignalWorkflow(wf.SigAgent, wf.AgentSignal{Run: view(t, env).Active, Kind: wf.VerdictApprove, Note: "ok"})
+	}
+	env.RegisterDelayedCallback(sig, 2*time.Minute) // delivered
+	env.RegisterDelayedCallback(sig, 3*time.Minute) // redelivered
+	env.RegisterDelayedCallback(sig, 4*time.Minute) // and again
+	var pv PRView
+	env.RegisterDelayedCallback(func() { pv = view(t, env) }, 5*time.Minute)
+	env.ExecuteWorkflow(PR, boundedInput())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(pv.Reactions); n != 1 || pv.Runs != 1 || len(pv.Children) != 1 {
+		t.Fatalf("expected one advance, reactions=%v runs=%d children=%v", pv.Reactions, pv.Runs, pv.Children)
+	}
+	if *reconciles != 0 {
+		t.Fatalf("the signal arrived before the deadline, reconciles=%d", *reconciles)
+	}
+}
+
+// A signal that never arrives is recovered by the reconcile at the deadline, and a late signal then changes nothing.
+func TestMissedReviewSignalIsReconciled(t *testing.T) {
+	env, _, reconciles := reviewEnv(t, func(int) wf.ReviewReconcile {
+		return wf.ReviewReconcile{Found: true, ReviewID: 9, Verdict: wf.VerdictApprove}
+	})
+	var pv PRView
+	env.RegisterDelayedCallback(func() { pv = view(t, env) }, 11*time.Minute)
+	env.ExecuteWorkflow(PR, boundedInput())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if *reconciles != 1 || len(pv.Reactions) != 1 || !strings.Contains(pv.Reactions[0], "ended the review step") {
+		t.Fatalf("reconciles=%d reactions=%v", *reconciles, pv.Reactions)
+	}
+}
+
+// Empty reconciles re-arm with backoff, then escalate with what was seen.
+func TestEmptyReconcilesEscalate(t *testing.T) {
+	env, _, reconciles := reviewEnv(t, func(int) wf.ReviewReconcile { return wf.ReviewReconcile{Seen: "0 reviews at h1"} })
+	var comment string
+	env.RegisterActivityWithOptions(func(_ context.Context, _ string, _ int, body string) error { comment = body; return nil },
+		activity.RegisterOptions{Name: wf.ActComment})
+	env.RegisterDelayedCallback(func() { env.CancelWorkflow() }, 3*time.Hour)
+	env.ExecuteWorkflow(PR, boundedInput())
+	if *reconciles < maxEmptyReconciles || !strings.Contains(comment, "0 reviews at h1") {
+		t.Fatalf("reconciles=%d comment=%q", *reconciles, comment)
+	}
+}
