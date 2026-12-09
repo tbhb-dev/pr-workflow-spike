@@ -52,9 +52,7 @@ func lifeEvent(ctx workflow.Context, repo string, issue, pr int, head, stage str
 	telemetry.NoteIssue(repo, pr, issue)
 	derived := telemetry.ParseWorkflowID(workflow.GetInfo(ctx).WorkflowExecution.ID)
 	kv := []any{"event.name", "lifecycle", "stage", stage, "at_ms", atMs, "tier", lifeTier, "kind", lifeKind}
-	if derived.Issue == 0 && issue > 0 {
-		kv = append(kv, "spike.issue", issue)
-	}
+	// spike.issue is not added here: the logger already emits it, resolved through NoteIssue above.
 	if derived.PR == 0 && pr > 0 {
 		kv = append(kv, "spike.pr", pr)
 	}

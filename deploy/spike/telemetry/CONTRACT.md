@@ -38,6 +38,6 @@ Labels never carry an issue or PR number. Temporal SDK metrics (`temporal_*`) co
 
 ## Spans
 
-Temporal tracing interceptor: client calls, workflow run, activities, signals, timers. Own spans: `webhook.receive`, `route`, `intake.admit`, `launch`, `agent.api.<call>` (as the run identity), `review.verdict`, `merge`, `main.step`.
+Temporal tracing interceptor: client calls, workflow run, activities, signals, timers. Own spans: `webhook.receive`, `route`, `launch`, `agent.api.<call>` (as the run identity), `merge`, `main.step`.
 Not created yet: `intake.admit`, `review.verdict`, `cli.<cmd>` (spike-cli only forwards `traceparent`), and the `fixforward_*` stages and `fixforward_to_green` (fix-forward is not built).
 One trace per event-driven step; agent runs get their own trace linked to the launching step by a span link; `traceparent` goes into the run's env.

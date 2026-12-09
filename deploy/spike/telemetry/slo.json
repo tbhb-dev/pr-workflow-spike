@@ -1,5 +1,5 @@
 {
-  "_note": "First draft. Thresholds are placeholders until the spike's runs set them; target 0 = measured only. Marks: 'spike-measured n=<N>' once the rule (design C) sets a target, else 'measured only'.",
+  "_note": "SPDX-License-Identifier: Apache-2.0; Copyright Tony Burns. First draft. Thresholds are placeholders until the spike's runs set them; target 0 = measured only. Marks: 'spike-measured n=<N>' once the rule (design C) sets a target, else 'measured only'.",
   "slis": [
     {"id": "ready_to_pr_open", "kind": "latency", "source": "hist", "pair": "ready_to_pr_open", "threshold_s": 900, "target": 0, "mark": "measured only"},
     {"id": "pr_open_to_merged", "kind": "latency", "source": "events", "pair": "pr_open_to_merged", "threshold_s": 1800, "target": 0, "mark": "measured only"},

@@ -98,3 +98,22 @@ func TestHelp(t *testing.T) {
 		t.Fatalf("%d %q", code, out.String())
 	}
 }
+
+func TestTraceparent(t *testing.T) {
+	for _, tc := range []struct{ name, val, want string }{
+		{"set", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"},
+		{"unset", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SPIKE_TRACEPARENT", tc.val)
+			f := &fakeDoer{status: 200, reply: `{}`}
+			var out, errb bytes.Buffer
+			if code := Run([]string{"progress", "x"}, goodEnv, f, &out, &errb); code != 0 {
+				t.Fatalf("%d %q", code, errb.String())
+			}
+			if got := f.got.Header.Get("traceparent"); got != tc.want {
+				t.Fatalf("traceparent = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
