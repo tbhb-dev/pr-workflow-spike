@@ -18,3 +18,27 @@ func TestMake(t *testing.T) {
 		}
 	}
 }
+
+func TestTruncate(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		max  int
+		want string
+	}{
+		{"shorter than max", "hello-world", 20, "hello-world"},
+		{"exact length", "hello-world", 11, "hello-world"},
+		{"plain cut", "hello-world", 8, "hello-wo"},
+		{"cut lands on hyphen", "hello-world", 6, "hello"},
+		{"cut after hyphen", "hello-world", 7, "hello-w"},
+		{"zero", "hello", 0, ""},
+		{"negative", "hello", -3, ""},
+		{"empty", "", 5, ""},
+		{"only hyphen kept", "a-b", 2, "a"},
+	}
+	for _, c := range cases {
+		if got := Truncate(c.in, c.max); got != c.want {
+			t.Errorf("%s: Truncate(%q, %d) = %q, want %q", c.name, c.in, c.max, got, c.want)
+		}
+	}
+}

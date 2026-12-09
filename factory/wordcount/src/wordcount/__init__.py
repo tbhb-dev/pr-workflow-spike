@@ -3,6 +3,6 @@
 
 """Count words in text."""
 
-from wordcount.count import count_words
+from wordcount.count import count_lines, count_words
 
-__all__ = ["count_words"]
+__all__ = ["count_lines", "count_words"]
