@@ -6,6 +6,8 @@ package activities
 import (
 	"context"
 	"errors"
+	"net/url"
+	"time"
 
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/ghclient"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
@@ -57,7 +59,7 @@ func (a *A) ReadMainCI(ctx context.Context, repo string, n int) (wf.MainState, e
 	if err != nil {
 		return ms, err
 	}
-	flaky, err := a.flakyJobs(ctx, repo)
+	flaky, err := a.flakyJobs(ctx, repo, p.BaseRef)
 	if err != nil {
 		return ms, err
 	}
@@ -97,10 +99,15 @@ func (a *A) redJobs(ctx context.Context, repo, query string) (map[string]bool, e
 	return out, nil
 }
 
-// flakyJobs is the set of job names that failed in an earlier attempt of a main run that then passed.
-func (a *A) flakyJobs(ctx context.Context, repo string) (map[string]bool, error) {
+// flakyWindow bounds how far back flakyJobs looks, so the cost does not grow with the repo's history.
+const flakyWindow = 14 * 24 * time.Hour
+
+// flakyJobs is the set of job names that failed in an earlier attempt of a run on the base branch that
+// then passed, within flakyWindow.
+func (a *A) flakyJobs(ctx context.Context, repo, base string) (map[string]bool, error) {
 	out := map[string]bool{}
-	runs, err := a.GH.ListRuns(ctx, repo, "branch=main&status=success")
+	since := time.Now().Add(-flakyWindow).UTC().Format("2006-01-02")
+	runs, err := a.GH.ListRuns(ctx, repo, "branch="+url.QueryEscape(base)+"&status=success&created=>="+since)
 	if err != nil {
 		return nil, err
 	}

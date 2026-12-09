@@ -1112,15 +1112,19 @@ func mainStep(ctx workflow.Context, in PRInput, view *PRView, st wf.PRState, dra
 				return err
 			}
 		}
-		switch {
-		case len(fix) > 0: // the PR's own red: a fix-forward run is the next step, never a revert
-			view.Stage = "main-red"
-		case len(attached) > 0:
+		if len(fix) == 0 && len(attached) > 0 {
 			view.Stage = "main-broken"
-		default:
-			return nil // red with no failed job to name: nothing to decide
+			setStage(ctx, view.Stage)
+			return nil
 		}
+		// The PR's own red, or a red run with no failed job to name (cancelled, startup_failure, ...).
+		// Nothing starts a fix-forward run and nothing is reverted; the comment is what tells a person.
+		why := "main is red on " + ms.SHA + "; fix forward, nothing was reverted"
+		view.Stage = "main-red"
 		setStage(ctx, view.Stage)
+		view.Reactions = append(view.Reactions, why)
+		view.LastError = why
+		_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActComment, in.Repo, in.PR, why).Get(ctx, nil)
 		return nil
 	}
 }
