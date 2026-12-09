@@ -9,22 +9,23 @@ import "time"
 
 // Activity names.
 const (
-	ActReadPR      = "ReadPR"
-	ActPlaceRun    = "PlaceRun"
-	ActClaimHost   = "ClaimHost"
-	ActRunHarness  = "RunHarness"
-	ActRunStep     = "RunStep"
-	ActEnsureWS    = "EnsureWorkspace"
-	ActRelease     = "ReleaseHost"
-	ActMergePR     = "MergePR"
-	ActRerunCI     = "RerunCI"
-	ActListOpenPRs = "ListOpenPRs"
-	ActSignalPR    = "SignalPR"
-	ActComment     = "Comment"
-	ActPostReview  = "PostReview"
-	ActRecordApply = "RecordApplied"
-	ActReadIssue   = "ReadIssue"
-	ActOpenPR      = "OpenPR"
+	ActReadPR             = "ReadPR"
+	ActPlaceRun           = "PlaceRun"
+	ActClaimHost          = "ClaimHost"
+	ActRunHarness         = "RunHarness"
+	ActRunStep            = "RunStep"
+	ActEnsureWS           = "EnsureWorkspace"
+	ActRelease            = "ReleaseHost"
+	ActMergePR            = "MergePR"
+	ActRerunCI            = "RerunCI"
+	ActListOpenPRs        = "ListOpenPRs"
+	ActSignalPR           = "SignalPR"
+	ActComment            = "Comment"
+	ActPostReview         = "PostReview"
+	ActRecordApply        = "RecordApplied"
+	ActReadIssue          = "ReadIssue"
+	ActOpenPR             = "OpenPR"
+	ActClassifyFailedJobs = "ClassifyFailedJobs"
 	// Intake and liveness.
 	ActEnsureAdmission = "EnsureAdmission"
 	ActAlive           = "AliveWorkflows"
@@ -228,4 +229,14 @@ type AdmitEntry struct {
 	Issue int
 	Prio  int
 	Seq   int
+}
+
+// JobClass is the classification of one failed job (activity ClassifyFailedJobs).
+type JobClass struct {
+	JobID      int64
+	Job        string
+	Class      string
+	Rerunnable bool
+	Rule       string
+	Evidence   string
 }
