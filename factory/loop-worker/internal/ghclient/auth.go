@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -31,6 +32,7 @@ type AppAuth struct {
 
 	mu      sync.Mutex
 	key     *rsa.PrivateKey
+	instID  string
 	token   string
 	expires time.Time
 }
@@ -50,7 +52,7 @@ func (a *AppAuth) Token(ctx context.Context) (string, error) {
 		return a.token, nil
 	}
 	if a.key == nil {
-		k, err := loadKey(a.client.opt.KeyFile)
+		k, err := a.loadKey()
 		if err != nil {
 			return "", err
 		}
@@ -63,7 +65,23 @@ func (a *AppAuth) Token(ctx context.Context) (string, error) {
 	// The mint is not part of the request budget: it uses the app's own limit.
 	ctx, cancel := context.WithTimeout(ctx, a.client.opt.Timeout)
 	defer cancel()
-	u := a.client.base.Scheme + "://" + a.client.base.Host + "/app/installations/" + url.PathEscape(a.client.opt.InstallationID) + "/access_tokens"
+	if a.instID == "" {
+		a.instID = a.client.opt.InstallationID
+	}
+	if a.instID == "" {
+		status, _, body, err := a.client.exchange(ctx, "GET", a.client.base.Scheme+"://"+a.client.base.Host+"/repos/"+a.client.opt.Repo+"/installation", jwt, nil)
+		if err != nil {
+			return "", err
+		}
+		var inst struct {
+			ID int64 `json:"id"`
+		}
+		if status != http.StatusOK || json.Unmarshal(body, &inst) != nil || inst.ID == 0 {
+			return "", &GitHubError{status, "installation lookup: " + message(body)}
+		}
+		a.instID = strconv.FormatInt(inst.ID, 10)
+	}
+	u := a.client.base.Scheme + "://" + a.client.base.Host + "/app/installations/" + url.PathEscape(a.instID) + "/access_tokens"
 	status, _, body, err := a.client.exchange(ctx, "POST", u, jwt, nil)
 	if err != nil {
 		return "", err
@@ -82,11 +100,22 @@ func (a *AppAuth) Token(ctx context.Context) (string, error) {
 	return a.token, nil
 }
 
+func (a *AppAuth) loadKey() (*rsa.PrivateKey, error) {
+	if len(a.client.opt.KeyPEM) > 0 {
+		return parseKey(a.client.opt.KeyPEM)
+	}
+	return loadKey(a.client.opt.KeyFile)
+}
+
 func loadKey(path string) (*rsa.PrivateKey, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, errors.New("ghclient: cannot read the app private key file")
 	}
+	return parseKey(data)
+}
+
+func parseKey(data []byte) (*rsa.PrivateKey, error) {
 	block, _ := pem.Decode(data)
 	if block == nil {
 		return nil, errors.New("ghclient: app private key file is not PEM")

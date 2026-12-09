@@ -77,6 +77,8 @@ type Options struct {
 	AppID          string // GitHub App id (with InstallationID and KeyFile)
 	InstallationID string
 	KeyFile        string // path of the app's PEM private key
+	KeyPEM         []byte // the key itself, held in memory only (read from 1Password Connect at startup)
+	Repo           string // owner/name: finds the installation when InstallationID is empty
 	StaticToken    string // tests only: used instead of the App auth
 
 	Timeout  time.Duration // per request, including the body read; default 30s
@@ -166,10 +168,10 @@ func New(o Options) (*Client, error) {
 	switch {
 	case o.StaticToken != "":
 		c.auth = staticToken(o.StaticToken)
-	case o.AppID != "" && o.InstallationID != "" && o.KeyFile != "":
+	case o.AppID != "" && (o.InstallationID != "" || o.Repo != "") && (o.KeyFile != "" || len(o.KeyPEM) > 0):
 		c.auth = &AppAuth{client: c}
 	default:
-		return nil, errors.New("ghclient: need StaticToken or AppID, InstallationID and KeyFile")
+		return nil, errors.New("ghclient: need StaticToken or AppID, an InstallationID (or Repo) and a key (KeyFile or KeyPEM)")
 	}
 	return c, nil
 }

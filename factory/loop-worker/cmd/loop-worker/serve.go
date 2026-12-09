@@ -18,7 +18,9 @@ import (
 	"go.temporal.io/sdk/worker"
 
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/activities"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/agentapi"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/config"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/connect"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/events"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/ghclient"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/launcher"
@@ -31,11 +33,48 @@ import (
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/workflows"
 )
 
-func newLauncher(cfg *config.Config) launcher.Launcher {
-	if cfg.LauncherURL != "" {
-		return &launcher.HTTP{URL: cfg.LauncherURL}
+func newLauncher(cfg *config.Config, gh *ghclient.Client) (launcher.Launcher, error) {
+	if cfg.LocalRuns {
+		l := &launcher.Local{State: cfg.StateDir, Repo: cfg.Repo, TokenDir: cfg.ClaudeTokens, MimirURL: cfg.MimirURL,
+			Cap: cfg.RunCap, Timeout: cfg.RunTimeout, Service: cfg.ServiceURL, RunToken: agentapi.Token,
+			GitToken: gh.Token, Gitleaks: cfg.GitleaksPath, RunPath: cfg.RunPath, ClaudeBin: cfg.ClaudeBin}
+		if cfg.AgentTokenKeyFile != "" {
+			k, err := os.ReadFile(cfg.AgentTokenKeyFile)
+			if err != nil {
+				return nil, fmt.Errorf("agent token key: %w", err)
+			}
+			l.TokenKey = []byte(strings.TrimSpace(string(k)))
+		}
+		return l, nil
 	}
-	return &launcher.Exec{Dir: filepath.Join(cfg.StateDir, "briefs"), Pane: os.Getenv("TMUX_PANE")}
+	if cfg.LauncherURL != "" {
+		return &launcher.HTTP{URL: cfg.LauncherURL}, nil
+	}
+	return &launcher.Exec{Dir: filepath.Join(cfg.StateDir, "briefs"), Pane: os.Getenv("TMUX_PANE")}, nil
+}
+
+// newGitHub builds the in-process GitHub client acting as the spike's own App. The App's key is read from
+// 1Password Connect now (SPIKE_APP_OP_REF) and kept in memory; nothing writes it to disk.
+func newGitHub(ctx context.Context, cfg *config.Config) (*ghclient.Client, error) {
+	o := ghclient.Options{AppID: cfg.AppID, InstallationID: cfg.InstallationID, KeyFile: cfg.AppKeyFile, Repo: cfg.Repo}
+	if cfg.AppOPRef != "" {
+		vault, item, ok := strings.Cut(cfg.AppOPRef, "/")
+		if !ok {
+			return nil, fmt.Errorf("SPIKE_APP_OP_REF must be vault/item")
+		}
+		cc, err := connect.FromHost()
+		if err != nil {
+			return nil, err
+		}
+		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		f, err := cc.Fields(rctx, vault, item, "app_id", "private_key")
+		if err != nil {
+			return nil, err
+		}
+		o.AppID, o.KeyPEM, o.KeyFile = strings.TrimSpace(f["app_id"]), []byte(connect.RebuildPEM(f["private_key"])), ""
+	}
+	return ghclient.New(o)
 }
 
 func dialTemporal(ctx context.Context, cfg *config.Config) (client.Client, error) {
@@ -78,7 +117,7 @@ func serve(ctx context.Context, args []string) error {
 		log.Info("reaped leases", "keys", freed)
 	}
 	var roles []string
-	for r, on := range map[string]bool{"webhook": cfg.Webhook, "nats": cfg.NATS, "worker": cfg.Worker, "ui": cfg.UI} {
+	for r, on := range map[string]bool{"webhook": cfg.Webhook, "nats": cfg.NATS, "worker": cfg.Worker, "ui": cfg.UI, "agent-api": cfg.AgentAPI} {
 		if on {
 			roles = append(roles, r)
 		}
@@ -87,11 +126,15 @@ func serve(ctx context.Context, args []string) error {
 	errc := make(chan error, 4)
 
 	if cfg.Worker || cfg.NATS {
-		gh, err := ghclient.New(ghclient.Options{AppID: cfg.AppID, InstallationID: cfg.InstallationID, KeyFile: cfg.AppKeyFile})
+		gh, err := newGitHub(ctx, cfg)
 		if err != nil {
 			return err
 		}
-		a := &activities.A{Cfg: cfg, GH: gh, Leases: table, Launcher: newLauncher(cfg), TC: tc, Bus: bus, CapMax: 3}
+		ln, err := newLauncher(cfg, gh)
+		if err != nil {
+			return err
+		}
+		a := &activities.A{Cfg: cfg, GH: gh, Leases: table, Launcher: ln, TC: tc, Bus: bus, CapMax: 3}
 		if cfg.Worker {
 			q := cfg.Queues()
 			queues = []string{q.Loops, q.Github, q.Class, q.Claim, q.Runs}
@@ -137,6 +180,14 @@ func serve(ctx context.Context, args []string) error {
 			},
 		}
 		go func() { errc <- ui.ListenLocal(ctx, cfg.UIAddr, ui.New(d)) }()
+	}
+	if cfg.AgentAPI {
+		key, err := os.ReadFile(cfg.AgentTokenKeyFile)
+		if err != nil {
+			return fmt.Errorf("agent token key: %w", err)
+		}
+		h := agentapi.Handler([]byte(strings.TrimSpace(string(key))), temporalSignaler{tc}, bus)
+		go func() { errc <- ui.ListenLocal(ctx, cfg.AgentAPIAddr, h) }()
 	}
 	go reportStatus(ctx, cfg, bus, table, roles, queues)
 	log.Info("serving", "roles", roles, "queues", queues, "host", cfg.Host)
@@ -185,7 +236,7 @@ func startWorkers(cfg *config.Config, tc client.Client, a *activities.A, table *
 	w = worker.New(tc, q.Github, worker.Options{})
 	w.RegisterWorkflow(workflows.Router)
 	for n, f := range map[string]any{wf.ActReadPR: a.ReadPR, wf.ActReadIssue: a.ReadIssue, wf.ActOpenPR: a.OpenPR, wf.ActMergePR: a.MergePR,
-		wf.ActComment: a.Comment, wf.ActRecordApply: a.RecordApplied, wf.ActSignalPR: a.SignalPR} {
+		wf.ActComment: a.Comment, wf.ActPostReview: a.PostReview, wf.ActRecordApply: a.RecordApplied, wf.ActSignalPR: a.SignalPR} {
 		w.RegisterActivityWithOptions(f, activityName(n))
 	}
 	ws = append(ws, w)
@@ -214,4 +265,19 @@ func startWorkers(cfg *config.Config, tc client.Client, a *activities.A, table *
 	}
 	ws = append(ws, w)
 	return ws, nil
+}
+
+// temporalSignaler adapts the Temporal client to agentapi.Signaler.
+type temporalSignaler struct{ c client.Client }
+
+func (t temporalSignaler) Signal(ctx context.Context, id, name string, arg any) error {
+	return t.c.SignalWorkflow(ctx, id, "", name, arg)
+}
+
+func (t temporalSignaler) Query(ctx context.Context, id, name string, out any) error {
+	v, err := t.c.QueryWorkflow(ctx, id, "", name)
+	if err != nil {
+		return err
+	}
+	return v.Get(out)
 }

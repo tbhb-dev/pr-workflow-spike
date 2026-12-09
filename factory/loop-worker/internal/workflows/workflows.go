@@ -72,7 +72,25 @@ type PRView struct {
 	Reviews  int
 	Applied  []string
 	Children []string
+	Agent    []wf.AgentSignal // the last maxAgent reports from agent runs
+	// Verdicts maps a run key to the verdict kind its agent reported; Active is the run the workflow waits on.
+	Verdicts map[string]string
+	Active   string
+	// Reactions is the log of what agent reports changed (a verdict ending a review, a launch not counted...).
+	Reactions   []string
+	Runs        int    // agent runs started by this incarnation; names run keys so an uncounted run never reuses a key
+	QuotaEvents int    // review runs that ended on a provider usage limit; not spent rounds (F18)
+	Unlaunched  int    // runs that never launched; not spent fixes (F17)
+	LastError   string // the last launch refusal or parking message
 }
+
+const (
+	quotaRetry     = 2 * time.Minute
+	maxQuotaEvents = 5
+	maxUnlaunched  = 10
+)
+
+const maxAgent = 20
 
 const maxSeen = 500
 
@@ -113,6 +131,8 @@ func remember(seen []string, id string) ([]string, bool) {
 func PR(ctx workflow.Context, in PRInput) error {
 	log := workflow.GetLogger(ctx)
 	view := PRView{Stage: "start", Fixes: in.Fixes, Bases: in.Bases, Reviews: in.Reviews}
+	// Run keys carry this incarnation tag, so a PR workflow restarted by hand never attaches to the finished runs of an earlier one (launch names are stable per key).
+	ep := workflow.GetInfo(ctx).WorkflowExecution.RunID[:6]
 	if err := workflow.SetQueryHandler(ctx, wf.QueryState, func() (PRView, error) { return view, nil }); err != nil {
 		return err
 	}
@@ -120,6 +140,31 @@ func PR(ctx workflow.Context, in PRInput) error {
 		temporal.NewSearchAttributeKeyString(wf.SARepo).ValueSet(in.Repo),
 		temporal.NewSearchAttributeKeyString(wf.SAPR).ValueSet(fmt.Sprint(in.PR)),
 		temporal.NewSearchAttributeKeyString(wf.SALoop).ValueSet("pr"))
+
+	// Agent reports update the view. A verdict also reaches the review step that waits for it (verdictCh)
+	// and ends that step. The version markers keep older histories replayable.
+	view.Verdicts = map[string]string{}
+	verdictCh := workflow.NewBufferedChannel(ctx, 16)
+	react := workflow.GetVersion(ctx, "agent-react", workflow.DefaultVersion, 1) >= 1
+	if workflow.GetVersion(ctx, "agent-signal", workflow.DefaultVersion, 1) >= 1 {
+		ach := workflow.GetSignalChannel(ctx, wf.SigAgent)
+		workflow.Go(ctx, func(gctx workflow.Context) {
+			for {
+				var s wf.AgentSignal
+				ach.Receive(gctx, &s)
+				view.Agent = append(view.Agent, s)
+				if len(view.Agent) > maxAgent {
+					view.Agent = view.Agent[len(view.Agent)-maxAgent:]
+				}
+				if react && (s.Kind == wf.VerdictApprove || s.Kind == wf.VerdictRequestChanges) {
+					view.Verdicts[s.Run] = s.Kind
+					if s.Run == view.Active {
+						verdictCh.Send(gctx, s)
+					}
+				}
+			}
+		})
+	}
 
 	wake := workflow.GetSignalChannel(ctx, wf.SigEvent)
 	seen := in.Seen
@@ -165,6 +210,52 @@ func PR(ctx workflow.Context, in PRInput) error {
 		err := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActReadPR, in.Repo, in.PR).Get(ctx, &st)
 		return st, err
 	}
+
+	// run starts a run child, notes it in the view, and (for a review, after the agent-react version) lets
+	// an agent verdict end it early.
+	run := func(ri wf.RunInput) (wf.RunResult, error) {
+		view.Active = ri.Key
+		defer func() { view.Active = "" }()
+		var res wf.RunResult
+		var err error
+		if react && ri.Profile == wf.ProfileReview {
+			res, err = runReview(ctx, in, ri, verdictCh)
+		} else {
+			res, err = runChild(ctx, in, ri)
+		}
+		view.Children = append(view.Children, res.Key)
+		return res, err
+	}
+	nextRun := func() int { view.Runs++; return view.Runs }
+	note := func(s string) { view.Reactions = append(view.Reactions, s) }
+	// unlaunched applies F17 after an agent run: a run that never started is not a spent round, and a
+	// launch refusal that cannot succeed on retry fails the workflow now, with its message.
+	unlaunched := func(res wf.RunResult, err error, spent *int) error {
+		if res.LaunchError != "" {
+			view.LastError = res.LaunchError
+			if spent != nil && *spent > 0 {
+				*spent--
+			}
+			note("launch refused for " + res.Key + ": " + res.LaunchError)
+			view.Stage = "launch_refused"
+			setStage(ctx, view.Stage)
+			return temporal.NewApplicationError("launch refused: "+res.LaunchError, wf.ErrLaunchRefused)
+		}
+		if err != nil || !res.Launched {
+			if spent != nil && *spent > 0 {
+				*spent--
+			}
+			view.Unlaunched++
+			note("run " + res.Key + " never launched; not counted")
+			if view.Unlaunched > maxUnlaunched {
+				view.LastError = "agent runs kept failing to launch"
+				return temporal.NewApplicationError(view.LastError, "LaunchKeptFailing")
+			}
+			waitFor(in.T.Refusal)
+		}
+		return nil
+	}
+	verdictAt := map[string]string{} // head SHA -> verdict kind from an agent run
 
 	var lastHead string
 	var ciDeadline time.Time
@@ -217,20 +308,23 @@ func PR(ctx workflow.Context, in PRInput) error {
 			view.Bases++
 			view.Stage = "base_merge"
 			setStage(ctx, view.Stage)
-			res, err := runChild(ctx, in, wf.RunInput{
-				Key: fmt.Sprintf("%s/%d/base/%d", in.Repo, in.PR, view.Bases), Repo: in.Repo,
+			res, err := run(wf.RunInput{
+				Key: fmt.Sprintf("%s/%d/base/%d-%s", in.Repo, in.PR, view.Bases, ep), Repo: in.Repo,
 				Profile: wf.ProfileBaseMerge, Branch: st.HeadRef,
 			})
-			view.Children = append(view.Children, res.Key)
 			if err != nil || !res.OK {
 				// A clean merge was not possible: an agent run resolves the conflict on the branch.
 				log.Warn("base merge needs a person or an agent", "detail", res.Detail)
-				fres, _ := runChild(ctx, in, wf.RunInput{
-					Key: fmt.Sprintf("%s/%d/fix-conflict/%d", in.Repo, in.PR, view.Bases), Repo: in.Repo,
+				fres, ferr := run(wf.RunInput{
+					Key: fmt.Sprintf("%s/%d/fix-conflict/%d-%s", in.Repo, in.PR, nextRun(), ep), Repo: in.Repo,
 					Profile: wf.ProfileFix, Branch: st.HeadRef,
 					Brief: "The base branch moved and this branch conflicts with it. Merge origin/main into the branch, resolve the conflicts keeping the intent of both sides, run the tests, and commit.",
 				})
-				view.Children = append(view.Children, fres.Key)
+				if react {
+					if uerr := unlaunched(fres, ferr, nil); uerr != nil {
+						return uerr
+					}
+				}
 				waitFor(30 * time.Second)
 			}
 			continue
@@ -248,12 +342,16 @@ func PR(ctx workflow.Context, in PRInput) error {
 			view.Fixes++
 			view.Stage = "fix"
 			setStage(ctx, view.Stage)
-			res, err := runChild(ctx, in, wf.RunInput{
-				Key: fmt.Sprintf("%s/%d/fix/%d", in.Repo, in.PR, view.Fixes), Repo: in.Repo,
+			res, err := run(wf.RunInput{
+				Key: fmt.Sprintf("%s/%d/fix/%d-%s", in.Repo, in.PR, nextRun(), ep), Repo: in.Repo,
 				Profile: wf.ProfileFix, Branch: st.HeadRef,
 				Brief: "CI failed on this pull request. Failing checks:\n" + st.FailedSummary,
 			})
-			view.Children = append(view.Children, res.Key)
+			if react {
+				if uerr := unlaunched(res, err, &view.Fixes); uerr != nil {
+					return uerr
+				}
+			}
 			if err != nil || !res.OK {
 				log.Warn("fix did not finish", "detail", res.Detail)
 			}
@@ -270,34 +368,74 @@ func PR(ctx workflow.Context, in PRInput) error {
 		}
 
 		// CI green at this head.
-		if st.BlockedAtHead {
+		if st.BlockedAtHead || verdictAt[st.HeadSHA] == wf.VerdictRequestChanges {
 			view.Stage = "changes_requested"
 			setStage(ctx, view.Stage)
 			if view.Fixes >= 3 {
 				return temporal.NewApplicationError("fix limit", "FixLimit")
 			}
 			view.Fixes++
-			res, _ := runChild(ctx, in, wf.RunInput{
-				Key: fmt.Sprintf("%s/%d/fix/%d", in.Repo, in.PR, view.Fixes), Repo: in.Repo,
+			res, err := run(wf.RunInput{
+				Key: fmt.Sprintf("%s/%d/fix/%d-%s", in.Repo, in.PR, nextRun(), ep), Repo: in.Repo,
 				Profile: wf.ProfileFix, Branch: st.HeadRef,
 				Brief: "A reviewer requested changes. Read the review on the pull request and address it.",
 			})
-			view.Children = append(view.Children, res.Key)
+			if react {
+				if uerr := unlaunched(res, err, &view.Fixes); uerr != nil {
+					return uerr
+				}
+			}
 			waitFor(30 * time.Second)
 			continue
 		}
-		if !st.ApprovedAtHead {
+		if !st.ApprovedAtHead && verdictAt[st.HeadSHA] != wf.VerdictApprove {
+			if view.QuotaEvents >= maxQuotaEvents {
+				view.Stage = "parked_quota"
+				setStage(ctx, view.Stage)
+				view.LastError = fmt.Sprintf("review parked: %d runs hit the provider usage limit; waiting for an event", view.QuotaEvents)
+				waitFor(24 * time.Hour)
+				if pending > 0 {
+					view.QuotaEvents = 0
+				}
+				continue
+			}
 			if view.Reviews >= 6 {
 				return temporal.NewApplicationError("review limit", "ReviewLimit")
 			}
 			view.Reviews++
 			view.Stage = "review"
 			setStage(ctx, view.Stage)
-			res, err := runChild(ctx, in, wf.RunInput{
-				Key: fmt.Sprintf("%s/%d/review/%d", in.Repo, in.PR, view.Reviews), Repo: in.Repo,
+			res, err := run(wf.RunInput{
+				Key: fmt.Sprintf("%s/%d/review/%d-%s", in.Repo, in.PR, nextRun(), ep), Repo: in.Repo,
 				Profile: wf.ProfileReview, Branch: st.HeadRef,
 			})
-			view.Children = append(view.Children, res.Key)
+			if res.Verdict != "" {
+				verdictAt[st.HeadSHA] = res.Verdict
+				note(fmt.Sprintf("verdict %s from %s ended the review step", res.Verdict, res.Key))
+				// One identity authors and posts here, and GitHub refuses its approval of its own PR, so the
+				// review lands as a comment at the head; the workflow's verdict is the gate (F22).
+				if perr := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActPostReview,
+					in.Repo, in.PR, st.HeadSHA, res.Verdict, res.VerdictNote).Get(ctx, nil); perr != nil {
+					log.Warn("could not post the review comment", "error", perr)
+				}
+				waitFor(30 * time.Second) // let GitHub show the review the agent posted
+				continue
+			}
+			if react {
+				if uerr := unlaunched(res, err, &view.Reviews); uerr != nil {
+					return uerr
+				}
+				if res.Quota {
+					// F18: a usage limit is a quota event, not a spent review round.
+					if view.Reviews > 0 {
+						view.Reviews--
+					}
+					view.QuotaEvents++
+					note(fmt.Sprintf("review %s hit a provider usage limit (event %d); not a spent round", res.Key, view.QuotaEvents))
+					waitFor(quotaRetry)
+					continue
+				}
+			}
 			if err != nil || !res.OK {
 				log.Warn("review did not post", "detail", res.Detail)
 				waitFor(in.T.Refusal)
@@ -312,6 +450,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 		err = workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActMergePR, in.Repo, in.PR, st.HeadSHA).Get(ctx, &out)
 		if err != nil {
 			log.Warn("enqueue refused", "error", err)
+			delete(verdictAt, st.HeadSHA) // the verdict alone was not an approval GitHub accepts: review again
 			waitFor(in.T.Reconcile)
 		}
 	}
@@ -327,6 +466,47 @@ func runChild(ctx workflow.Context, in PRInput, ri wf.RunInput) (wf.RunResult, e
 	var res wf.RunResult
 	err := workflow.ExecuteChildWorkflow(cctx, Run, RunWFInput{Run: ri, T: in.T, Hosts: in.Hosts, Class: in.Class}).Get(ctx, &res)
 	res.Key = ri.Key
+	return res, err
+}
+
+// runReview is runChild for a review: an agent verdict for this run ends the step. The child is
+// cancelled (RunHarness kills the agent on cancellation) and the result carries the verdict.
+func runReview(ctx workflow.Context, in PRInput, ri wf.RunInput, verdicts workflow.ReceiveChannel) (wf.RunResult, error) {
+	ri.Repo, ri.PR = in.Repo, in.PR
+	cctx, cancel := workflow.WithCancel(ctx)
+	defer cancel()
+	child := workflow.ExecuteChildWorkflow(workflow.WithChildOptions(cctx, workflow.ChildWorkflowOptions{
+		WorkflowID: RunID(ri.Key), TaskQueue: "loops", WorkflowIDReusePolicy: 3,
+	}), Run, RunWFInput{Run: ri, T: in.T, Hosts: in.Hosts, Class: in.Class})
+	var res wf.RunResult
+	var err error
+	var verdict, vnote string
+	done := false
+	sel := workflow.NewSelector(ctx)
+	sel.AddFuture(child, func(f workflow.Future) { err = f.Get(ctx, &res); done = true })
+	sel.AddReceive(verdicts, func(c workflow.ReceiveChannel, _ bool) {
+		var s wf.AgentSignal
+		c.Receive(ctx, &s)
+		if s.Run == ri.Key {
+			verdict, vnote = s.Kind, s.Note
+		}
+	})
+	for !done && verdict == "" {
+		sel.Select(ctx)
+	}
+	if verdict != "" && !done {
+		cancel()
+		// Give the child a moment to release its slot; do not hang on it.
+		tctx, tcancel := workflow.WithCancel(ctx)
+		w := workflow.NewSelector(ctx)
+		w.AddFuture(child, func(workflow.Future) { done = true })
+		w.AddFuture(workflow.NewTimer(tctx, 30*time.Second), func(workflow.Future) {})
+		w.Select(ctx)
+		tcancel()
+		res, err = wf.RunResult{}, nil
+	}
+	res.Key = ri.Key
+	res.Verdict, res.VerdictNote = verdict, vnote
 	return res, err
 }
 
@@ -419,8 +599,19 @@ func Run(ctx workflow.Context, in RunWFInput) (wf.RunResult, error) {
 				Key: r.Key, Repo: r.Repo, Profile: r.Profile, Branch: r.Branch, Brief: r.Brief, PR: r.PR, Name: LaunchName(r.Key), Hosts: in.Hosts,
 			}).Get(ctx, &hr)
 			res.Launch, res.ExitCode, res.Branch, res.Detail = hr.Name, hr.ExitCode, hr.Branch, hr.Raw
+			res.Launched, res.Quota, res.Account = hr.Launched, hr.Quota, hr.Account
 			res.Ended = err == nil
-			res.OK = err == nil && hr.ExitCode == "0"
+			res.OK = err == nil && hr.ExitCode == "0" && !hr.Quota
+			var ae *temporal.ApplicationError
+			if errors.As(err, &ae) && ae.Type() == wf.ErrLaunchRefused {
+				// F17: a launch refusal that retrying cannot fix. No agent ran; say why and stop here.
+				res.LaunchError, res.Launched, res.Ended = ae.Message(), false, false
+				release()
+				return res, nil
+			}
+			if errors.As(err, &ae) && ae.Type() == wf.ErrAllHostsRefused {
+				res.Launched = false
+			}
 		default:
 			var sr wf.StepReply
 			err = workflow.ExecuteActivity(ropts, wf.ActRunStep, wf.StepRequest{
@@ -461,23 +652,41 @@ func Build(ctx workflow.Context, in BuildInput) (wf.RunResult, error) {
 		return wf.RunResult{}, err
 	}
 	brief := fmt.Sprintf("Implement issue #%d: %s\n\n%s", in.Issue, issue.Title, issue.Body)
-	key := fmt.Sprintf("%s/issue-%d/build/%d", in.Repo, in.Issue, in.Attempt)
-	cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{WorkflowID: RunID(key), TaskQueue: "loops"})
+	// A build run may end without a clean publication (a push that timed out, or a push that the host's
+	// pre-push check turned into a rescue draft). What counts is whether the branch reached origin; if not,
+	// the next attempt is a new run with a new key.
 	var res wf.RunResult
-	err := workflow.ExecuteChildWorkflow(cctx, Run, RunWFInput{
-		Run: wf.RunInput{Key: key, Repo: in.Repo, Profile: wf.ProfileBuild, Brief: brief, Issue: in.Issue},
-		T:   in.T, Hosts: in.Hosts, Class: in.Class,
-	}).Get(ctx, &res)
-	if err != nil || !res.OK {
-		return res, err
+	var last error
+	for i := 0; i < maxBuildAttempts; i++ {
+		key := fmt.Sprintf("%s/issue-%d/build/%d", in.Repo, in.Issue, in.Attempt+i)
+		cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{WorkflowID: RunID(key), TaskQueue: "loops"})
+		res = wf.RunResult{}
+		if err := workflow.ExecuteChildWorkflow(cctx, Run, RunWFInput{
+			Run: wf.RunInput{Key: key, Repo: in.Repo, Profile: wf.ProfileBuild, Brief: brief, Issue: in.Issue},
+			T:   in.T, Hosts: in.Hosts, Class: in.Class,
+		}).Get(ctx, &res); err != nil {
+			last = err
+			continue
+		}
+		if res.Branch == "" {
+			last = temporal.NewApplicationError("the build run reported no branch: "+res.Detail, "run_failed")
+			continue
+		}
+		// The author opens the PR. The pull_request event then starts the PR workflow through the router.
+		setStage(ctx, "open_pr")
+		var n int
+		err := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActOpenPR, in.Repo, res.Branch, issue.Title, fmt.Sprintf("Closes #%d", in.Issue)).Get(ctx, &n)
+		if err != nil {
+			last = fmt.Errorf("attempt %d: %w (run: %s)", in.Attempt+i, err, res.Detail)
+			continue
+		}
+		res.Detail = fmt.Sprintf("%s; PR #%d", res.Detail, n)
+		return res, nil
 	}
-	// The author opens the PR. The pull_request event then starts the PR workflow through the router.
-	setStage(ctx, "open_pr")
-	var n int
-	err = workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActOpenPR, in.Repo, res.Branch, issue.Title, fmt.Sprintf("Closes #%d", in.Issue)).Get(ctx, &n)
-	res.Detail = fmt.Sprintf("%s; opened PR #%d", res.Detail, n)
-	return res, err
+	return res, last
 }
+
+const maxBuildAttempts = 3
 
 // Probe runs one probe step as its own run, for tests 1, 3, 4 and 5.
 func Probe(ctx workflow.Context, in RunWFInput) (wf.RunResult, error) {

@@ -21,6 +21,7 @@ const (
 	ActListOpenPRs = "ListOpenPRs"
 	ActSignalPR    = "SignalPR"
 	ActComment     = "Comment"
+	ActPostReview  = "PostReview"
 	ActRecordApply = "RecordApplied"
 	ActReadIssue   = "ReadIssue"
 	ActOpenPR      = "OpenPR"
@@ -30,6 +31,7 @@ const (
 const (
 	SigEvent       = "event"
 	SigReleaseSlot = "release_slot"
+	SigAgent       = "agent"
 	UpdReserve     = "reserve"
 	QueryState     = "state"
 )
@@ -111,6 +113,13 @@ type RunResult struct {
 	Rebuilt    bool // the workspace was rebuilt from the branch on this host
 	Attempts   int
 	HostLosses int
+	// Launched is false when the agent never started (F17): such a run is not a spent fix or review.
+	Launched    bool
+	LaunchError string // set when the launch was refused for good (non-retryable)
+	Quota       bool   // the run ended on a provider usage limit (F18)
+	Account     string
+	Verdict     string // set by the PR workflow when an agent verdict ended the run early
+	VerdictNote string // the review text the agent sent with its verdict
 }
 
 // ClaimRequest and ClaimReply are the claim activity's contract.
@@ -138,7 +147,25 @@ type HarnessReply struct {
 	ExitCode string
 	Raw      string
 	Branch   string
+	// Launched is true once the agent run exists (this call started it, or an earlier attempt did).
+	Launched    bool   `json:"launched"`
+	LaunchError string `json:"launch_error,omitempty"`
+	// Quota is true when the run ended because the provider's usage limit was hit (F18).
+	Quota   bool   `json:"quota"`
+	Account string `json:"account,omitempty"` // the Claude account the run used
 }
+
+// Error type strings activities return and workflows react to.
+const (
+	ErrLaunchRefused   = "launch_refused"  // non-retryable: a bad request, not a busy host
+	ErrAllHostsRefused = "AllHostsRefused" // retryable: every host was busy
+)
+
+// Verdict kinds an agent reports. approve is GO, request-changes is BLOCK.
+const (
+	VerdictApprove        = "approve"
+	VerdictRequestChanges = "request-changes"
+)
 
 // StepRequest is a command run on the claimed host, inside the branch's workspace.
 type StepRequest struct {
@@ -160,4 +187,11 @@ type ReserveRequest struct{ Key string }
 type ReserveReply struct {
 	Granted bool
 	Held    int
+}
+
+// AgentSignal is what an agent run reports to its PR workflow through the agent API.
+type AgentSignal struct {
+	Run  string `json:"run"`  // the run key the report came from
+	Kind string `json:"kind"` // progress, ready-for-review, fix-pushed, needs-human, approve, request-changes
+	Note string `json:"note,omitempty"`
 }

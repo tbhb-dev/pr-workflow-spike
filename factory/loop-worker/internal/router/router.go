@@ -9,6 +9,8 @@ package router
 import (
 	"context"
 	"errors"
+	"os"
+	"strconv"
 	"strings"
 
 	enumspb "go.temporal.io/api/enums/v1"
@@ -77,8 +79,12 @@ func (r *Router) toRouter(ctx context.Context, ev wf.Event) (string, error) {
 }
 
 func (r *Router) build(ctx context.Context, ev wf.Event) (string, error) {
-	in := workflows.BuildInput{Repo: ev.Repo, Issue: ev.Issue, Attempt: 1, T: r.T, Hosts: r.Hosts, Class: r.Class}
-	id := workflows.BuildID(ev.Repo, ev.Issue, 1)
+	attempt := 1
+	if n, err := strconv.Atoi(os.Getenv("SPIKE_BUILD_ATTEMPT")); err == nil && n > 0 {
+		attempt = n // a rerun of a build the first attempt of which failed to publish
+	}
+	in := workflows.BuildInput{Repo: ev.Repo, Issue: ev.Issue, Attempt: attempt, T: r.T, Hosts: r.Hosts, Class: r.Class}
+	id := workflows.BuildID(ev.Repo, ev.Issue, attempt)
 	_, err := r.TC.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
 		ID: id, TaskQueue: "loops", WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 	}, workflows.Build, in)

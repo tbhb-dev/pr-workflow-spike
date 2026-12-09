@@ -7,7 +7,7 @@ here=$(cd "$(dirname "$0")" && pwd); . "$here/env.sh"
 S=$SPIKE_STATE_DIR; BIN=$S/bin/loop-worker; mkdir -p "$S/run" "$S/logs"
 args() {
   case $1 in
-  edge) echo "--instance edge --host spikehost-a --class default --webhook --nats --worker --ui --webhook-addr 127.0.0.1:47650 --ui-addr 127.0.0.1:8090" ;;
+  edge) echo "--instance edge --host spikehost-a --class default --max-runs 3 --webhook --nats --worker --ui --agent-api --webhook-addr 127.0.0.1:47650 --ui-addr 127.0.0.1:8090" ;;
   worker) echo "--instance worker --host spikehost-b --class default --worker" ;;
   esac
 }

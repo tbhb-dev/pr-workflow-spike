@@ -18,7 +18,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: loop-worker serve|launcher-shim|probe|send|replay|applied [flags]")
+		fmt.Fprintln(os.Stderr, "usage: loop-worker serve|launcher-shim|probe|send|replay|applied|gh [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -33,6 +33,8 @@ func main() {
 		err = send(ctx, os.Args[2:])
 	case "replay":
 		err = replay(ctx, os.Args[2:])
+	case "gh":
+		err = ghCmd(ctx, os.Args[2:])
 	case "applied":
 		err = applied(ctx, os.Args[2:])
 	default:

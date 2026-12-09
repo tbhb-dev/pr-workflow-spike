@@ -33,7 +33,8 @@ type Spec struct {
 	Effort   string `json:"effort"`
 	Profile  string `json:"profile"` // build or review
 	Reason   string `json:"reason"`
-	Brief    string `json:"brief"` // the brief's text
+	Brief    string `json:"brief"`             // the brief's text
+	RunKey   string `json:"run_key,omitempty"` // the workflow's key for this run: scopes the run's agent token
 }
 
 // Status is what `tbhbdev agent status NAME` said.
@@ -44,10 +45,16 @@ type Status struct {
 	ExitCode string `json:"exit_code"` // "running" or a number plus a reason
 	Host     string `json:"host"`
 	Raw      string `json:"raw"`
+	Account  string `json:"account,omitempty"` // which Claude account the run used
+	Quota    bool   `json:"quota,omitempty"`   // the run ended on a provider usage limit
+	Pushed   bool   `json:"pushed,omitempty"`  // the run's branch reached origin
 }
 
 // ErrRefused is an admission refusal (load, memory, no free slot): try another host or later.
 var ErrRefused = errors.New("launch refused by host admission")
+
+// ErrRejected is a launch the request itself makes impossible (bad ref, no token): retrying cannot help.
+var ErrRejected = errors.New("launch rejected")
 
 // Launcher is what the activities need.
 type Launcher interface {
@@ -110,7 +117,8 @@ func (e *Exec) Launch(ctx context.Context, s Spec) error {
 		args = append(args, "--ref", s.Ref)
 	}
 	if s.StartRef != "" {
-		args = append(args, "--start-ref", s.StartRef)
+		// tbhbdev now refuses --start-ref unless the same ref is also in --fetch-ref.
+		args = append(args, "--start-ref", s.StartRef, "--fetch-ref", s.StartRef)
 	}
 	args = append(args, s.Name, brief)
 	out, err := e.run(ctx, args...)

@@ -51,6 +51,7 @@ func nonRetryable(kind, msg string) error {
 // ---------- GitHub reads and writes (queue loops-github) ----------
 
 func (a *A) ReadPR(ctx context.Context, repo string, n int) (wf.PRState, error) {
+	a.GH.Fresh()
 	p, err := a.GH.GetPR(ctx, repo, n)
 	if err != nil {
 		return wf.PRState{}, err
@@ -112,6 +113,18 @@ func (a *A) failureText(ctx context.Context, repo, sha string) string {
 				s, _ := out["summary"].(string)
 				fmt.Fprintf(&b, "%s: %s %s\n", rm["name"], t, s)
 			}
+			// An Actions job leaves its title and summary empty; the message is in the annotations.
+			if id, ok := rm["id"].(float64); ok {
+				av, aerr := a.GH.REST(ctx, "GET", fmt.Sprintf("/repos/%s/check-runs/%d/annotations?per_page=50", repo, int64(id)), nil)
+				if as, _ := av.([]any); aerr == nil {
+					for _, x := range as {
+						am, _ := x.(map[string]any)
+						msg, _ := am["message"].(string)
+						path, _ := am["path"].(string)
+						fmt.Fprintf(&b, "  %s %s\n", path, msg)
+					}
+				}
+			}
 		}
 	}
 	return b.String()
@@ -127,8 +140,12 @@ func (a *A) ReadIssue(ctx context.Context, repo string, n int) (struct{ Title, B
 	return out, err
 }
 
-// OpenPR opens the PR for an agent branch, or returns the one that is already open for it.
+// OpenPR makes the PR for an agent branch ready: it opens one, or takes over the one the host's wrapper
+// already opened as a rescue draft (new title and body, draft flag off). A branch that never reached origin is an error.
 func (a *A) OpenPR(ctx context.Context, repo, branch, title, body string) (int, error) {
+	if _, err := a.GH.GetBranchSHA(ctx, repo, branch); err != nil {
+		return 0, fmt.Errorf("branch %s is not on origin: %w", branch, err)
+	}
 	v, err := a.GH.REST(ctx, "GET", "/repos/"+repo+"/pulls?state=open&head="+strings.Split(repo, "/")[0]+":"+branch, nil)
 	if err != nil {
 		return 0, err
@@ -136,6 +153,15 @@ func (a *A) OpenPR(ctx context.Context, repo, branch, title, body string) (int, 
 	if l, _ := v.([]any); len(l) > 0 {
 		m, _ := l[0].(map[string]any)
 		n, _ := m["number"].(float64)
+		if _, err := a.GH.REST(ctx, "PATCH", fmt.Sprintf("/repos/%s/pulls/%d", repo, int(n)), map[string]any{"title": title, "body": body}); err != nil {
+			return 0, err
+		}
+		if d, _ := m["draft"].(bool); d {
+			id, _ := m["node_id"].(string)
+			if _, err := a.GH.GraphQL(ctx, `mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{number}}}`, map[string]any{"id": id}); err != nil {
+				return 0, err
+			}
+		}
 		return int(n), nil
 	}
 	v, err = a.GH.REST(ctx, "POST", "/repos/"+repo+"/pulls", map[string]any{"title": title, "head": branch, "base": "main", "body": body})
@@ -156,6 +182,22 @@ func (a *A) MergePR(ctx context.Context, repo string, n int, head string) (strin
 		return "enqueued", nil
 	}
 	return e.State, nil
+}
+
+// PostReview records an agent's verdict on the PR as a comment review at the head SHA. One App authors and
+// posts here, and GitHub refuses an approval of a PR by its own author, so the comment is the record and the
+// workflow's verdict is the gate (F22).
+func (a *A) PostReview(ctx context.Context, repo string, n int, head, verdict, note string) error {
+	line := "VERDICT: GO"
+	if verdict != wf.VerdictApprove {
+		line = "VERDICT: BLOCK"
+	}
+	if len(note) > 20000 {
+		note = note[:20000]
+	}
+	_, err := a.GH.REST(ctx, "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews", repo, n),
+		map[string]any{"commit_id": head, "event": "COMMENT", "body": line + "\n\n" + note})
+	return err
 }
 
 func (a *A) Comment(ctx context.Context, repo string, n int, body string) error {
@@ -301,14 +343,15 @@ func (a *A) RunHarness(ctx context.Context, req wf.HarnessRequest) (wf.HarnessRe
 	rep := wf.HarnessReply{Name: req.Name, Branch: req.Branch}
 	st, _ := a.Launcher.Status(ctx, req.Name)
 	if !st.Known {
-		spec := launcher.Spec{Name: req.Name, Repo: req.Repo, Reason: "spike: " + req.Key, Brief: brief(req)}
+		spec := launcher.Spec{Name: req.Name, Repo: req.Repo, RunKey: req.Key, Reason: "spike: " + req.Key, Brief: brief(req), Harness: "claude", Effort: "medium"}
 		switch req.Profile {
 		case wf.ProfileReview:
-			spec.Harness, spec.Model, spec.Effort, spec.Profile, spec.Ref = "codex", "gpt-5.6-sol", "medium", "review", req.Branch
+			// Never the maker's model: the maker is Sonnet, the reviewer is Opus, and the account is picked per run.
+			spec.Model, spec.Profile, spec.Ref = "claude-opus-5-5", "review", req.Branch
 		case wf.ProfileFix:
-			spec.Harness, spec.Model, spec.Effort, spec.Profile, spec.StartRef = "claude", "claude-sonnet-5-5", "medium", "build", "refs/heads/"+req.Branch
+			spec.Model, spec.Profile, spec.StartRef = "claude-sonnet-5-5", "build", "refs/heads/"+req.Branch
 		default:
-			spec.Harness, spec.Model, spec.Effort, spec.Profile = "claude", "claude-sonnet-5-5", "medium", "build"
+			spec.Model, spec.Profile = "claude-sonnet-5-5", "build"
 		}
 		var last error
 		for _, h := range hostOrder(a.Cfg.AgentHosts, req.Key) {
@@ -318,15 +361,25 @@ func (a *A) RunHarness(ctx context.Context, req wf.HarnessRequest) (wf.HarnessRe
 				break
 			}
 			if !errors.Is(last, launcher.ErrRefused) {
-				return rep, last
+				break
 			}
 		}
 		if last != nil {
-			// Every host refused. K: wait the refusal window and ask again; the retry policy does that.
-			return rep, temporal.NewApplicationErrorWithOptions("every agent host refused: "+last.Error(), "AllHostsRefused",
-				temporal.ApplicationErrorOptions{NextRetryDelay: 30 * time.Second})
+			rep.LaunchError = last.Error()
+			switch {
+			case errors.Is(last, launcher.ErrRefused):
+				// K: wait the refusal window and ask again; the retry policy does that.
+				return rep, temporal.NewApplicationErrorWithOptions("every agent host refused: "+last.Error(), wf.ErrAllHostsRefused,
+					temporal.ApplicationErrorOptions{NextRetryDelay: 30 * time.Second})
+			case errors.Is(last, launcher.ErrRejected):
+				// F17: a request that cannot launch fails fast, with its message, and is never retried.
+				return rep, temporal.NewNonRetryableApplicationError(last.Error(), wf.ErrLaunchRefused, nil)
+			default:
+				return rep, last
+			}
 		}
 	}
+	rep.Launched = true
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
 	for {
@@ -334,7 +387,7 @@ func (a *A) RunHarness(ctx context.Context, req wf.HarnessRequest) (wf.HarnessRe
 		if err == nil && st.Known {
 			activity.RecordHeartbeat(ctx, st.Phase)
 			if st.Phase == "ended" {
-				rep.Host, rep.Raw = st.Host, st.Raw
+				rep.Host, rep.Raw, rep.Quota, rep.Account = st.Host, st.Raw, st.Quota, st.Account
 				if m := exitRE.FindString(st.ExitCode); m != "" {
 					rep.ExitCode = m
 				}
@@ -360,15 +413,15 @@ func (a *A) RunHarness(ctx context.Context, req wf.HarnessRequest) (wf.HarnessRe
 func brief(r wf.HarnessRequest) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You work in the public repository %s, a throwaway design spike. Read docs/standards/README.md first.\n", r.Repo)
-	b.WriteString("Rules: add an SPDX header to every new source file; do not edit .github/, tools/, MODULE.bazel, .bazelrc, .bazelversion or mise.toml; keep the change small; run `bazel test //...` if it is available. Do not open or merge a pull request: the workflow does that.\n\n")
+	b.WriteString("Rules: add an SPDX header to every new source file; do not edit .github/, tools/, MODULE.bazel, .bazelrc, .bazelversion or mise.toml; keep the change small; never commit MODULE.bazel.lock or other build output; make every commit subject a Conventional Commit header of at most 64 characters, for example `feat(slug): add MakeN` (types: feat, fix, docs, test, chore, ci); run `bazel test //...` if it is available. Do not push, open or merge a pull request, and do not call any GitHub tool: commit on the branch you are on; the service publishes it.\n\n")
 	switch r.Profile {
 	case wf.ProfileReview:
-		fmt.Fprintf(&b, "Review pull request #%d (branch %s). You did not write it. Read the diff, check it does what its description says, builds, and has tests. ", r.PR, r.Branch)
-		b.WriteString("Post your review with `tbhbdev review draft`, `tbhbdev review check`, `tbhbdev review post` (read `tbhbdev review --help`). The body has a Summary section (with the line `VERDICT: GO` or `VERDICT: BLOCK`), optional Findings and Suggestions, then a Verification section. Post APPROVE for GO and REQUEST_CHANGES for BLOCK. Do not push or edit anything.\n")
+		fmt.Fprintf(&b, "Review pull request #%d (branch %s). You did not write it. The checkout is that branch, read-only for you. Read the diff against origin/main, check it does what its description says, builds, and has tests. Do not edit or commit anything.\n", r.PR, r.Branch)
+		b.WriteString("Report to the service with the `spike` command (it needs no setup): run `spike progress \"reviewing\"` when you start, and when you have decided run `spike verdict approve --note TEXT` (GO) or `spike verdict request-changes --note TEXT` (BLOCK). TEXT is your review: a Summary, then Findings if any, then what you verified. The verdict ends your run, so send it last, then run `spike next` and do what it says.\n")
 	case wf.ProfileFix:
-		fmt.Fprintf(&b, "Fix the pull request on branch %s. %s\nCommit the fix on the branch you are on; the wrapper publishes it.\n", r.Branch, r.Brief)
+		fmt.Fprintf(&b, "Fix the pull request on branch %s. %s\nCommit the fix on the branch you are on. Run `spike progress \"fixing\"` when you start and `spike signal fix-pushed` when you have committed, then `spike next`.\n", r.Branch, r.Brief)
 	default:
-		b.WriteString(r.Brief + "\nCommit your work; the wrapper publishes the branch.\n")
+		b.WriteString(r.Brief + "\nCommit your work on the branch you are on.\n")
 	}
 	return b.String()
 }

@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Tony Burns
+
+package launcher
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func sh(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	c := exec.Command(args[0], args[1:]...)
+	c.Dir = dir
+	c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@x", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@x")
+	out, err := c.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", args, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// fixture: a bare "origin" with main, a fake claude that leaves a file, a rescue candidate and a lock file.
+func fixture(t *testing.T) (*Local, string) {
+	t.Helper()
+	d := t.TempDir()
+	bare, seed := filepath.Join(d, "origin.git"), filepath.Join(d, "seed")
+	sh(t, d, "git", "init", "--quiet", "--bare", "-b", "main", bare)
+	sh(t, d, "git", "clone", "--quiet", bare, seed)
+	_ = os.WriteFile(filepath.Join(seed, "README.md"), []byte("hi\n"), 0o644)
+	sh(t, seed, "git", "add", "-A")
+	sh(t, seed, "git", "commit", "--quiet", "-m", "seed")
+	sh(t, seed, "git", "push", "--quiet", "origin", "HEAD:main")
+	tok := filepath.Join(d, "tokens")
+	_ = os.MkdirAll(tok, 0o755)
+	for _, a := range []string{"admin", "secondary", "primary"} {
+		_ = os.WriteFile(filepath.Join(tok, "oauth-token."+a), []byte("secret-"+a+"\n"), 0o600)
+	}
+	fake := filepath.Join(d, "claude")
+	_ = os.WriteFile(fake, []byte("#!/bin/bash\necho work > made.txt\necho lock > MODULE.bazel.lock\nmkdir -p bazel-out && echo x > bazel-out/y\nenv | grep -c CLAUDE_CODE_OAUTH_TOKEN > seen.txt\nexit ${FAKE_EXIT:-0}\n"), 0o755)
+	l := &Local{State: filepath.Join(d, "state"), Repo: "o/r", TokenDir: tok, Cap: 2, Timeout: time.Minute, RemoteURL: bare,
+		GitToken: func(context.Context) (string, error) { return "x", nil }, Gitleaks: "true", RunPath: "/usr/bin:/bin", ClaudeBin: fake,
+		Meter: func(a, w string) float64 { return 0 }}
+	return l, bare
+}
+
+func wait(t *testing.T, l *Local, name string) Status {
+	t.Helper()
+	for i := 0; i < 100; i++ {
+		st, err := l.Status(context.Background(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Phase == "ended" {
+			return st
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("run did not end")
+	return Status{}
+}
+
+func TestRescueSkipsGeneratedFiles(t *testing.T) {
+	l, bare := fixture(t)
+	if err := l.Launch(context.Background(), Spec{Name: "spike-a", Model: "m", Profile: "build", Brief: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	st := wait(t, l, "spike-a")
+	if !st.Pushed || st.Account != "admin" {
+		t.Fatalf("status %+v", st)
+	}
+	files := sh(t, bare, "git", "ls-tree", "-r", "--name-only", "agent/spike-a")
+	if !strings.Contains(files, "made.txt") || strings.Contains(files, "MODULE.bazel.lock") || strings.Contains(files, "bazel-out") {
+		t.Fatalf("branch holds: %s", files)
+	}
+	// the token reached the run's environment but a second Launch with the same name does not run again
+	if err := l.Launch(context.Background(), Spec{Name: "spike-a", Model: "m", Profile: "build"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCommittedLockFileIsDropped(t *testing.T) {
+	l, bare := fixture(t)
+	fake := filepath.Join(filepath.Dir(l.ClaudeBin), "claude2")
+	_ = os.WriteFile(fake, []byte("#!/bin/bash\necho a > ok.txt; echo l > MODULE.bazel.lock; git add -f -A; git commit -q -m 'feat: x'\n"), 0o755)
+	l.ClaudeBin = fake
+	if err := l.Launch(context.Background(), Spec{Name: "spike-b", Model: "m", Profile: "build"}); err != nil {
+		t.Fatal(err)
+	}
+	st := wait(t, l, "spike-b")
+	files := sh(t, bare, "git", "ls-tree", "-r", "--name-only", "agent/spike-b")
+	if !st.Pushed || strings.Contains(files, "MODULE.bazel.lock") || !strings.Contains(files, "ok.txt") {
+		t.Fatalf("pushed=%v files=%s raw=%s", st.Pushed, files, st.Raw)
+	}
+}
+
+func TestCapAccountsAndQuota(t *testing.T) {
+	l, _ := fixture(t)
+	l.Meter = func(a, w string) float64 {
+		if a == "admin" && w == "5h" {
+			return 0.91
+		}
+		if a == "secondary" && w == "7d" {
+			return 0.95
+		}
+		return 0.1
+	}
+	if a, err := l.PickAccount(); err != nil || a != "primary" {
+		t.Fatalf("pick %q %v: admin at 5h 0.91 and secondary at 7d 0.95 are skipped", a, err)
+	}
+	l.Meter = func(a, w string) float64 { return 0.99 }
+	if _, err := l.PickAccount(); !errors.Is(err, ErrRefused) {
+		t.Fatalf("all full: %v", err)
+	}
+	l.Meter = func(a, w string) float64 { return 0 }
+	if a, _ := l.PickAccount(); a != "admin" {
+		t.Fatalf("preference: %s", a)
+	}
+	// a usage-limit exit marks the account, and the next pick moves on
+	fake := filepath.Join(filepath.Dir(l.ClaudeBin), "claude3")
+	_ = os.WriteFile(fake, []byte("#!/bin/bash\necho \"You've hit your limit\"\nexit 1\n"), 0o755)
+	l.ClaudeBin = fake
+	if err := l.Launch(context.Background(), Spec{Name: "spike-q", Model: "m", Profile: "review", Ref: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	st := wait(t, l, "spike-q")
+	if !st.Quota {
+		t.Fatalf("quota not seen: %+v", st)
+	}
+	if a, _ := l.PickAccount(); a != "secondary" {
+		t.Fatalf("after quota on admin: %s", a)
+	}
+	// cap
+	l.Cap = 1
+	slow := filepath.Join(filepath.Dir(l.ClaudeBin), "claude4")
+	_ = os.WriteFile(slow, []byte("#!/bin/bash\nsleep 5\n"), 0o755)
+	l.ClaudeBin = slow
+	if err := l.Launch(context.Background(), Spec{Name: "spike-s1", Model: "m", Profile: "review", Ref: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Launch(context.Background(), Spec{Name: "spike-s2", Model: "m", Profile: "review", Ref: "main"}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("cap: %v", err)
+	}
+	_ = l.Kill(context.Background(), "spike-s1")
+}

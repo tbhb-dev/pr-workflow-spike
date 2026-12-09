@@ -38,7 +38,14 @@ const csp = "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 
 const css = `body{font:14px system-ui,sans-serif;margin:1.5rem;color:#222}
 nav a{margin-right:1rem}table{border-collapse:collapse;margin:.5rem 0 1.5rem}
 td,th{border:1px solid #ccc;padding:.25rem .5rem;text-align:left}th{background:#f2f2f2}
-.child td:first-child{padding-left:2rem}.ok{background:#d8f3dc}.bad{background:#fcd5ce}.muted{color:#777}`
+.child td:first-child{padding-left:2rem}.ok{background:#d8f3dc}.bad{background:#fcd5ce}.muted{color:#777}
+svg.sm{max-width:100%;height:auto;border:1px solid #ccc;margin:.5rem 0 1rem}
+svg.sm .node rect{fill:#fff;stroke:#999;stroke-width:1.5}svg.sm .node.visited rect{fill:#dbe8ff;stroke:#2f5fb3}
+svg.sm .node.current rect{stroke:#2f5fb3;stroke-width:4}svg.sm .node.ok rect{fill:#d8f3dc;stroke:#2a7f3f}
+svg.sm .node.bad rect{fill:#fcd5ce;stroke:#b3402f}svg.sm text{text-anchor:middle;fill:#222}
+svg.sm .l{font:600 14px system-ui,sans-serif}svg.sm .s{font:11px system-ui,sans-serif;fill:#555}
+svg.sm .edge{stroke:#999;stroke-width:1.5;fill:none}svg.sm .edge.used{stroke:#2f5fb3}svg.sm .dash{stroke-dasharray:5 4}
+svg.sm .ah{fill:#777}.mono{font-family:ui-monospace,monospace;font-size:12px}`
 
 var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 	"ts": func(t time.Time) string {
@@ -49,7 +56,24 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 	},
 	"join": func(s []string) string { return strings.Join(s, ", ") },
 	"dict": func(r WorkflowRow, class string) wfRow { return wfRow{r, class} },
-	"f2":   func(f float64) string { return fmt.Sprintf("%.2f", f) },
+	"tui":  temporalUI,
+	"isPR": func(id string) bool { return strings.HasPrefix(id, "pr/") },
+	"dur": func(a, b time.Time) string {
+		if a.IsZero() {
+			return ""
+		}
+		if b.IsZero() {
+			b = time.Now()
+		}
+		return b.Sub(a).Round(time.Second).String()
+	},
+	"clock": func(t time.Time) string {
+		if t.IsZero() {
+			return ""
+		}
+		return t.UTC().Format("15:04:05Z")
+	},
+	"f2": func(f float64) string { return fmt.Sprintf("%.2f", f) },
 }).Parse(`
 {{define "head"}}<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="5">
 <title>{{.Title}}</title><link rel="stylesheet" href="/style.css"></head><body>
@@ -57,17 +81,34 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 <h1>{{.Title}}</h1>{{if .Err}}<p class="bad">{{.Err}}</p>{{end}}{{end}}
 {{define "foot"}}</body></html>{{end}}
 
-{{define "wfrow"}}<tr class="{{.Class}}"><td>{{.R.ID}}</td><td>{{.R.Type}}</td><td>{{.R.Status}}</td><td>{{.R.Stage}}</td><td>{{.R.PR}}</td><td>{{ts .R.StartTime}}</td></tr>{{end}}
+{{define "wfrow"}}<tr class="{{.Class}}"><td>{{if isPR .R.ID}}<a href="/workflow?id={{.R.ID | urlquery}}">{{.R.ID}}</a>{{else}}{{.R.ID}}{{end}} <a class="muted" href="{{tui .R.ID ""}}">[temporal]</a></td><td>{{.R.Type}}</td><td>{{.R.Status}}</td><td>{{.R.Stage}}</td><td>{{.R.PR}}</td><td>{{ts .R.StartTime}}</td></tr>{{end}}
 
 {{define "index"}}{{template "head" .}}
 <h2>PR workflows</h2>
 <table><tr><th>Workflow</th><th>Type</th><th>Status</th><th>Stage</th><th>PR</th><th>Started</th></tr>
 {{range .PRs}}{{template "wfrow" (dict .Parent "")}}{{range .Children}}{{template "wfrow" (dict . "child")}}{{end}}
 {{else}}<tr><td colspan="6" class="muted">none</td></tr>{{end}}</table>
-<h2>Router and cap</h2>
+<h2>Build, router and cap</h2>
 <table><tr><th>Workflow</th><th>Type</th><th>Status</th><th>Stage</th><th>PR</th><th>Started</th></tr>
 {{range .Other}}{{template "wfrow" (dict . "")}}{{else}}<tr><td colspan="6" class="muted">none</td></tr>{{end}}</table>
 {{template "foot"}}{{end}}
+
+{{define "workflow"}}{{template "head" .}}
+{{with .D}}<p><b>{{.ID}}</b> · run <span class="mono">{{.RunID}}</span> · status <b>{{.Status}}</b> · stage <b>{{.Stage}}</b> · started {{ts .Started}}{{if not .Closed.IsZero}} · closed {{ts .Closed}}{{end}} · <a href="{{tui .ID .RunID}}">Temporal web UI</a></p>
+{{if .ContinuedFrom}}<p class="muted">continued as new from run <a href="{{tui .ID .ContinuedFrom}}">{{.ContinuedFrom}}</a> (only this run's history is shown)</p>{{end}}
+{{if .Failure}}<p class="bad">{{.Failure}}</p>{{end}}
+{{$.Diagram}}
+<h2>Steps</h2>
+<table><tr><th>At</th><th>Stage</th></tr>{{range .Steps}}<tr><td>{{ts .At}}</td><td>{{.Stage}}</td></tr>{{else}}<tr><td colspan="2" class="muted">none yet</td></tr>{{end}}</table>
+<h2>Children and activities</h2>
+<table><tr><th>Workflow / activity</th><th>Step</th><th>Status</th><th>Host</th><th>Attempts</th><th>Queue</th><th>Time</th><th>Detail</th></tr>
+{{range .Activities}}<tr><td>{{.Name}}</td><td></td><td>{{.State}}</td><td>{{.Host}}</td><td>{{.Attempt}}</td><td>{{.Queue}}</td><td>{{clock .At}}</td><td>{{.Detail}}</td></tr>{{end}}
+{{range .Children}}<tr class="{{if eq .Status "Completed"}}ok{{else if eq .Status "Running"}}{{else}}bad{{end}}"><td><b>{{.ID}}</b> <a class="muted" href="{{tui .ID .RunID}}">[temporal]</a></td><td>{{.Profile}}</td><td>{{.Status}}</td><td>{{.Host}}{{if .ClaimedBy}} ({{.ClaimedBy}}){{end}}{{if .HostLosses}}, {{.HostLosses}} host losses{{end}}</td><td>{{.Attempts}}</td><td></td><td>{{dur .Started .Closed}}</td><td>{{.Detail}}</td></tr>
+{{range .Activities}}<tr class="child"><td>{{.Name}}</td><td></td><td>{{.State}}</td><td>{{.Host}}</td><td>{{.Attempt}}</td><td>{{.Queue}}</td><td>{{clock .At}}</td><td>{{.Detail}}</td></tr>{{end}}
+{{end}}</table>
+<h2>Timeline</h2>
+<table><tr><th>At</th><th>Workflow</th><th>Event</th></tr>{{range .Timeline}}<tr><td>{{ts .At}}</td><td>{{.Workflow}}</td><td>{{.Text}}</td></tr>{{else}}<tr><td colspan="3" class="muted">none</td></tr>{{end}}</table>
+{{end}}{{template "foot"}}{{end}}
 
 {{define "deliveries"}}{{template "head" .}}
 <table><tr><th>Received</th><th>ID</th><th>Event</th><th>Action</th><th>Repo</th><th>PR</th><th>Verified</th><th>Published</th><th>Duplicate</th><th>Note</th></tr>
@@ -99,8 +140,12 @@ type prGroup struct {
 // New returns the read-only UI handler.
 func New(d Deps) http.Handler {
 	s := &server{d: d}
+	if in, ok := d.Visibility.(Inspector); ok {
+		s.viz = &Viz{In: in}
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/{$}", s.index)
+	mux.HandleFunc("/workflow", s.workflowPage)
 	mux.HandleFunc("/deliveries", s.deliveries)
 	mux.HandleFunc("/events", s.events)
 	mux.HandleFunc("/workers", s.workers)
@@ -131,7 +176,10 @@ func guard(next http.Handler) http.Handler {
 	})
 }
 
-type server struct{ d Deps }
+type server struct {
+	d   Deps
+	viz *Viz
+}
 
 func render(w http.ResponseWriter, name string, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -165,7 +213,7 @@ func (s *server) index(w http.ResponseWriter, r *http.Request) {
 		g.Children = kids
 		data.PRs = append(data.PRs, g)
 	}
-	for _, prefix := range []string{"repo/", "cap/"} {
+	for _, prefix := range []string{"build/", "repo/", "cap/"} {
 		rows, err := s.d.Visibility.List(ctx, "WorkflowId STARTS_WITH '"+prefix+"'")
 		if err != nil {
 			data.Err = "listing " + prefix + " workflows: " + err.Error()
