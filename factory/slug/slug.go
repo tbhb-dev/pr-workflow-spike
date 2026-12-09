@@ -23,3 +23,14 @@ func Make(s string) string {
 	}
 	return string(out)
 }
+
+// Truncate cuts s to at most max bytes and never leaves a trailing hyphen.
+func Truncate(s string, max int) string {
+	if max < 0 {
+		max = 0
+	}
+	if len(s) > max {
+		s = s[:max]
+	}
+	return strings.TrimRight(s, "-")
+}
