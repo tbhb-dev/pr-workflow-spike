@@ -33,7 +33,7 @@ Common assumptions for every record: one issue, one PR, bounded heads and runs a
 - Kind: safety.
 - Assumptions: one identity authors and posts, so GitHub never counts the approval (F22); a verdict signal carries the run key of the run that sent it.
 - Statement: the workflow issues a merge only after a GO verdict from the run bound to the active review step, judged at the current head (`MergeNeedsGO`). A verdict from another run, or for another head, never counts.
-- Witness: a stale review run sends GO while a newer review is active. `bug_f22.cfg` reaches it. In the Go test, `a verdict from the bound run ended a review` and the scenario's `stale` flag (the signal names another run's key) are generated, and the run asserts both occur.
+- Witness: a stale review run sends GO while a newer review is active. `bug_f22.cfg` reaches it. In the Go test, the generator sends a verdict that names another run's key (`stale`) and a verdict from the bound run, and the test fails if either kind never occurs in a run.
 - Check: `design_safety` and `design_cap_safety` hold. `bug_f22` violates `MergeNeedsGO`. `bug_f22_app` (the one-identity app, no verdict gate) violates `PRTerminates`. In Go, `TestPropPRWorkflowAgreesWithModel`, with `TestCompareDetectsSeededModelBugs` showing that a model that accepts any run's verdict ("verdict-any-run") is told apart from the workflow.
 
 ### P3. A fix counts only if the agent launched
@@ -46,7 +46,7 @@ Common assumptions for every record: one issue, one PR, bounded heads and runs a
 
 ### P4. A terminated run frees its cap reservation and host lease
 
-- Kind: safety.
+- Kind: safety, stated as a temporal property ("always: a terminated run holds nothing"), so TLC reports it as a property, not an invariant.
 - Assumptions: an operator can terminate up to `MaxTerm` runs; the cap and the lease are separate holders (F24).
 - Statement: no terminated run holds a cap reservation or a host lease (`TerminatedFrees`).
 - Witness: terminate a run that holds both. `bug_f24.cfg` reaches it.

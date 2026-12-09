@@ -64,7 +64,7 @@ func historyOutcomes(t *testing.T, h *historypb.History) func(string) (childOutc
 }
 
 // replayWithModel replays a history through the production workflow, observed, and compares the log with the model.
-func replayWithModel(t *testing.T, h *historypb.History, seed string) string {
+func replayWithModel(t *testing.T, h *historypb.History, seed string) (string, *prModel) {
 	t.Helper()
 	var in PRInput
 	first := h.Events[0].GetWorkflowExecutionStartedEventAttributes()
@@ -85,7 +85,7 @@ func replayWithModel(t *testing.T, h *historypb.History, seed string) string {
 	}
 	m := newPRModel(true, in.T)
 	m.seed = seed
-	return compare(m, rec.log(), historyOutcomes(t, h))
+	return compare(m, rec.log(), historyOutcomes(t, h)), m
 }
 
 func loadHistory(t *testing.T, name string) *historypb.History {
@@ -111,8 +111,12 @@ func TestReplayAgreesWithModel(t *testing.T) {
 	}
 	for _, f := range files {
 		t.Run(filepath.Base(f), func(t *testing.T) {
-			if d := replayWithModel(t, loadHistory(t, filepath.Base(f)), ""); d != "" {
+			d, m := replayWithModel(t, loadHistory(t, filepath.Base(f)), "")
+			if d != "" {
 				t.Fatalf("model and workflow disagree: %s", d)
+			}
+			if m.unmodeled {
+				t.Fatalf("the comparison stopped at a quota park, so the history was not compared to its end")
 			}
 		})
 	}
@@ -122,7 +126,7 @@ func TestReplayAgreesWithModel(t *testing.T) {
 func TestReplayIncidentSeparatesSeededModel(t *testing.T) {
 	h := loadHistory(t, "pr_21.json")
 	for _, seed := range []string{"fix-limit-4"} {
-		if d := replayWithModel(t, h, seed); d == "" {
+		if d, _ := replayWithModel(t, h, seed); d == "" {
 			t.Errorf("the model seeded with %q agreed with the incident history", seed)
 		} else {
 			t.Logf("seed %q: %s", seed, d)
@@ -143,7 +147,7 @@ func TestReplayTruncatedHistoryAgrees(t *testing.T) {
 			}
 		}
 	}
-	if d := replayWithModel(t, h, ""); d != "" {
+	if d, _ := replayWithModel(t, h, ""); d != "" {
 		t.Fatalf("model and workflow disagree on a truncated history: %s", d)
 	}
 }

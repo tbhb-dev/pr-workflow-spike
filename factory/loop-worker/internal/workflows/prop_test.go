@@ -144,6 +144,7 @@ func execute(sc scenario) ([]obsItem, func(string) (childOutcome, bool), error) 
 			run := runKey(id)
 			if sc1.stale {
 				run += "/stale"
+				witness("a verdict signal naming another run's key")
 			}
 			env.RegisterDelayedCallback(func() {
 				env.SignalWorkflow(wf.SigAgent, wf.AgentSignal{Run: run, Kind: sc1.verdict, Note: "n"})
@@ -211,7 +212,14 @@ func check(sc scenario, seed string) (string, []obsItem) {
 	}
 	m := newPRModel(true, propT())
 	m.seed = seed
-	return compare(m, log, oracle), log
+	d := compare(m, log, oracle)
+	// compare stops at a quota park, which the model does not follow further: count both kinds.
+	if m.unmodeled {
+		witness("compared up to a quota park")
+	} else {
+		witness("compared to the end")
+	}
+	return d, log
 }
 
 func recordWitnesses(log []obsItem) {
@@ -255,6 +263,9 @@ func runLabelKind(id string) string {
 // TestPropPRWorkflowAgreesWithModel: the production PR workflow and the Go model agree on the effects and the
 // projected state after every event of a generated sequence (go-testing-006, records PR-1 to PR-5).
 func TestPropPRWorkflowAgreesWithModel(t *testing.T) {
+	witMu.Lock()
+	wit = map[string]int{} // each run stands alone, so -count=N cannot borrow another run's witnesses
+	witMu.Unlock()
 	// A green PR that never gets an approval spends every review round: the generator reaches ReviewLimit
 	// rarely, so one fixed sequence guarantees the witness (go-testing-002) and is checked like the rest.
 	green1 := wf.PRState{Number: 7, Open: true, HeadSHA: "h1", HeadRef: "agent/x", CI: "success", MergeableState: "clean"}
@@ -283,6 +294,8 @@ func TestPropPRWorkflowAgreesWithModel(t *testing.T) {
 		"an unlaunched run, not a spent round",
 		"run base", "run fix", "run review",
 		"an agent signal arrived",
+		"a verdict signal naming another run's key",
+		"compared to the end",
 		`ended "FixLimit"`,
 		`ended "ReviewLimit"`,
 		`ended "CITimeout"`,
