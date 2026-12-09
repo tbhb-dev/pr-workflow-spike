@@ -5,11 +5,13 @@ package activities
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/ghclient"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
 )
 
@@ -52,5 +54,21 @@ func TestClosedIssue(t *testing.T) {
 		if got := closedIssue(body); got != want {
 			t.Errorf("closedIssue(%q) = %d, want %d", body, got, want)
 		}
+	}
+}
+
+func TestLatestReviewBody(t *testing.T) {
+	long := strings.Repeat("x", maxReviewBrief+10)
+	revs := []ghclient.Review{
+		{State: "CHANGES_REQUESTED", CommitID: "h1", Body: "old"},
+		{State: "CHANGES_REQUESTED", CommitID: "h1", Body: long},
+		{State: "CHANGES_REQUESTED", CommitID: "h0", Body: "other head"},
+		{State: "COMMENT", CommitID: "h1", Body: "chatter"},
+	}
+	if got := latestReviewBody(revs, "h1"); len(got) != maxReviewBrief {
+		t.Fatalf("len=%d", len(got))
+	}
+	if got := latestReviewBody(revs, "h2"); got != "" {
+		t.Fatalf("got %q", got)
 	}
 }

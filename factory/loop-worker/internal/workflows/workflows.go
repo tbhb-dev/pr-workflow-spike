@@ -82,6 +82,8 @@ type PRView struct {
 	QuotaEvents int    // review runs that ended on a provider usage limit; not spent rounds (F18)
 	Unlaunched  int    // runs that never launched; not spent fixes (F17)
 	LastError   string // the last launch refusal or parking message
+	// Merge is the last local mergeability check, run after a push to the base branch.
+	Merge *wf.MergeCheck
 }
 
 const (
@@ -169,6 +171,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 	wake := workflow.GetSignalChannel(ctx, wf.SigEvent)
 	seen := in.Seen
 	pending := 0
+	pushed := "" // the base branch a push event named since the last mergeability check
 	drain := func() {
 		for {
 			var e wf.Event
@@ -179,6 +182,9 @@ func PR(ctx workflow.Context, in PRInput) error {
 			seen, dup = remember(seen, e.DeliveryID)
 			if !dup {
 				pending++
+				if e.Event == "push" {
+					pushed = e.Branch
+				}
 				view.Applied = append(view.Applied, e.DeliveryID)
 				// The effect of an event on a PR is to make us look again; head-SHA dedupe is the read itself.
 				_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActRecordApply, e.DeliveryID, workflow.GetInfo(ctx).WorkflowExecution.ID).Get(ctx, nil)
@@ -198,6 +204,9 @@ func PR(ctx workflow.Context, in PRInput) error {
 			seen, dup = remember(seen, e.DeliveryID)
 			if !dup {
 				pending++
+				if e.Event == "push" {
+					pushed = e.Branch
+				}
 				view.Applied = append(view.Applied, e.DeliveryID)
 				_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActRecordApply, e.DeliveryID, workflow.GetInfo(ctx).WorkflowExecution.ID).Get(ctx, nil)
 			}
@@ -256,6 +265,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 		return nil
 	}
 	verdictAt := map[string]string{} // head SHA -> verdict kind from an agent run
+	noteAt := map[string]string{}    // head SHA -> the review run's own note, the fix brief when GitHub holds no CHANGES_REQUESTED body
 
 	var lastHead string
 	var ciDeadline time.Time
@@ -280,6 +290,22 @@ func PR(ctx workflow.Context, in PRInput) error {
 				return mainStep(ctx, in, &view, st, drain, waitFor)
 			}
 			return nil
+		}
+		// A push to the base branch: check locally whether this PR still merges. GitHub's MergeableState stays
+		// the reconcile source; this check names the conflicting files without spending the GitHub budget.
+		if pushed != "" {
+			b := pushed
+			pushed = ""
+			if b == st.BaseRef && workflow.GetVersion(ctx, "merge-check", workflow.DefaultVersion, 1) >= 1 {
+				var mc wf.MergeCheck
+				req := wf.MergeCheckRequest{Repo: in.Repo, PR: in.PR, BaseRef: st.BaseRef, HeadSHA: st.HeadSHA}
+				if err := workflow.ExecuteActivity(act(ctx, "loops-github", 5*time.Minute, 0, 3), wf.ActCheckMergeable, req).Get(ctx, &mc); err != nil {
+					view.Merge = nil
+					log.Warn("merge check failed", "error", err)
+				} else {
+					view.Merge = &mc
+				}
+			}
 		}
 		if st.HeadSHA != lastHead {
 			lastHead = st.HeadSHA
@@ -377,11 +403,27 @@ func PR(ctx workflow.Context, in PRInput) error {
 			if view.Fixes >= 3 {
 				return temporal.NewApplicationError("fix limit", "FixLimit")
 			}
+			brief := "A reviewer requested changes. Read the review on the pull request and address it."
+			if workflow.GetVersion(ctx, "review-brief", workflow.DefaultVersion, 1) >= 1 {
+				// A run cannot read GitHub, so the review text goes into the brief; no text, no fix run.
+				var body string
+				rerr := workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActReadReview, in.Repo, in.PR, st.HeadSHA).Get(ctx, &body)
+				if rerr == nil && body == "" {
+					body = noteAt[st.HeadSHA] // the review run posted a COMMENT (single identity), not CHANGES_REQUESTED
+				}
+				if rerr != nil || body == "" {
+					view.Stage = "needs_human"
+					setStage(ctx, view.Stage)
+					view.LastError = "could not read the review that requested changes"
+					return temporal.NewApplicationError(view.LastError, "ReviewUnreadable")
+				}
+				brief = "A reviewer requested changes. The review:\n\n" + body
+			}
 			view.Fixes++
 			res, err := run(wf.RunInput{
 				Key: fmt.Sprintf("%s/%d/fix/%d-%s", in.Repo, in.PR, nextRun(), ep), Repo: in.Repo,
 				Profile: wf.ProfileFix, Branch: st.HeadRef,
-				Brief: "A reviewer requested changes. Read the review on the pull request and address it.",
+				Brief: brief,
 			})
 			if react {
 				if uerr := unlaunched(res, err, &view.Fixes); uerr != nil {
@@ -414,6 +456,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 			})
 			if res.Verdict != "" {
 				verdictAt[st.HeadSHA] = res.Verdict
+				noteAt[st.HeadSHA] = res.VerdictNote
 				note(fmt.Sprintf("verdict %s from %s ended the review step", res.Verdict, res.Key))
 				// One identity authors and posts here, and GitHub refuses its approval of its own PR, so the
 				// review lands as a comment at the head; the workflow's verdict is the gate (F22).

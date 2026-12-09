@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/model"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/redeliver"
 )
 
 type fakeVis struct{ queries []string }
@@ -38,6 +39,10 @@ func testDeps() Deps {
 		Deliveries: func(int) []model.Delivery {
 			return []model.Delivery{{ID: "d-1", Event: "pull_request", Note: "<script>alert(1)</script>"}}
 		},
+		Redeliveries: func(int) []redeliver.Record {
+			return []redeliver.Record{{ID: 77, GUID: "guid-x", Event: "push", StatusCode: 502}}
+		},
+		RedeliveryCount: func() int { return 1 },
 		Events: func(int) []model.EventRecord {
 			return []model.EventRecord{{Subject: "gh.pr.7", Seq: 42, DeliveryID: "d-1", Instance: "edge", NumDeliver: 2, Ack: "acked", Action: "signal x"}}
 		},
@@ -60,7 +65,7 @@ func TestPages(t *testing.T) {
 		want []string
 	}{
 		{"/", []string{"pr/o/r/7", "pr/o/r/7/review-1", "repo/o/r", "cap/global", "review", `content="5"`}},
-		{"/deliveries", []string{"d-1", "pull_request"}},
+		{"/deliveries", []string{"d-1", "pull_request", "Redeliveries (1)", "guid-x", "502"}},
 		{"/events", []string{"gh.pr.7", "42", "9 messages", "3 ack pending", "4 redelivered", "acked"}},
 		{"/workers", []string{"pressure too high", `class="ok"`, `class="bad"`, "1/2"}},
 		{"/healthz", []string{"ok"}},

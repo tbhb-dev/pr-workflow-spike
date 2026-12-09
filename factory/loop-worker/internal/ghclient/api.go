@@ -307,6 +307,58 @@ func (c *Client) RerunFailedJobs(ctx context.Context, repo string, runID int64) 
 	return err
 }
 
+// Job is one job of a workflow run. A job's ID is also its check run's ID.
+type Job struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+}
+
+// RunJobs lists the jobs of the latest attempt of a workflow run.
+func (c *Client) RunJobs(ctx context.Context, repo string, runID int64) ([]Job, error) {
+	rp, err := repoPath(repo)
+	if err != nil {
+		return nil, err
+	}
+	var out []Job
+	err = paginateInto(ctx, c, rp+"/actions/runs/"+strconv.FormatInt(runID, 10)+"/jobs?filter=latest&per_page=100", func(j Job) error {
+		out = append(out, j)
+		return nil
+	})
+	return out, err
+}
+
+// JobLog downloads a job's log. GitHub answers with a redirect to the log's storage URL, which the HTTP client follows.
+func (c *Client) JobLog(ctx context.Context, repo string, jobID int64) (string, error) {
+	rp, err := repoPath(repo)
+	if err != nil {
+		return "", err
+	}
+	raw, _, err := c.get(ctx, rp+"/actions/jobs/"+strconv.FormatInt(jobID, 10)+"/logs", true)
+	return string(raw), err
+}
+
+// Annotation is one annotation of a check run.
+type Annotation struct {
+	Path    string `json:"path"`
+	Message string `json:"message"`
+}
+
+// CheckRunAnnotations lists a check run's annotations.
+func (c *Client) CheckRunAnnotations(ctx context.Context, repo string, checkRunID int64) ([]Annotation, error) {
+	rp, err := repoPath(repo)
+	if err != nil {
+		return nil, err
+	}
+	var out []Annotation
+	err = paginateInto(ctx, c, rp+"/check-runs/"+strconv.FormatInt(checkRunID, 10)+"/annotations?per_page=50", func(a Annotation) error {
+		out = append(out, a)
+		return nil
+	})
+	return out, err
+}
+
 // paginateInto decodes each item of a Paginate walk into T.
 func paginateInto[T any](ctx context.Context, c *Client, path string, fn func(T) error) error {
 	return c.Paginate(ctx, path, func(raw json.RawMessage) error {

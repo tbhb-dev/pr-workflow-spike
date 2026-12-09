@@ -9,24 +9,27 @@ import "time"
 
 // Activity names.
 const (
-	ActReadPR      = "ReadPR"
-	ActPlaceRun    = "PlaceRun"
-	ActClaimHost   = "ClaimHost"
-	ActRunHarness  = "RunHarness"
-	ActRunStep     = "RunStep"
-	ActEnsureWS    = "EnsureWorkspace"
-	ActRelease     = "ReleaseHost"
-	ActMergePR     = "MergePR"
-	ActRerunCI     = "RerunCI"
-	ActListOpenPRs = "ListOpenPRs"
-	ActSignalPR    = "SignalPR"
-	ActComment     = "Comment"
-	ActPostReview  = "PostReview"
-	ActRecordApply = "RecordApplied"
-	ActReadIssue   = "ReadIssue"
-	ActOpenPR      = "OpenPR"
-	ActReadMain    = "ReadMain"
-	ActCloseIssue  = "CloseIssue"
+	ActReadPR             = "ReadPR"
+	ActPlaceRun           = "PlaceRun"
+	ActClaimHost          = "ClaimHost"
+	ActRunHarness         = "RunHarness"
+	ActRunStep            = "RunStep"
+	ActEnsureWS           = "EnsureWorkspace"
+	ActRelease            = "ReleaseHost"
+	ActMergePR            = "MergePR"
+	ActRerunCI            = "RerunCI"
+	ActListOpenPRs        = "ListOpenPRs"
+	ActSignalPR           = "SignalPR"
+	ActComment            = "Comment"
+	ActReadReview         = "ReadReview"
+	ActPostReview         = "PostReview"
+	ActRecordApply        = "RecordApplied"
+	ActReadIssue          = "ReadIssue"
+	ActOpenPR             = "OpenPR"
+	ActClassifyFailedJobs = "ClassifyFailedJobs"
+	ActCheckMergeable     = "CheckMergeable"
+	ActReadMain           = "ReadMain"
+	ActCloseIssue         = "CloseIssue"
 	// Intake and liveness.
 	ActEnsureAdmission = "EnsureAdmission"
 	ActAlive           = "AliveWorkflows"
@@ -232,4 +235,30 @@ type AdmitEntry struct {
 	Issue int
 	Prio  int
 	Seq   int
+}
+
+// JobClass is the classification of one failed job (activity ClassifyFailedJobs).
+type JobClass struct {
+	JobID      int64
+	Job        string
+	Class      string
+	Rerunnable bool
+	Rule       string
+	Evidence   string
+}
+
+// MergeCheckRequest is CheckMergeable's input: the PR's head against the base branch a push just moved.
+type MergeCheckRequest struct {
+	Repo    string
+	PR      int
+	BaseRef string
+	HeadSHA string
+}
+
+// MergeCheck is what CheckMergeable returns. Skipped means the PR's changed paths do not overlap the paths
+// the base changed since the merge base, so no merge was tried.
+type MergeCheck struct {
+	Skipped  bool
+	Conflict bool
+	Files    []string // the conflicting paths
 }
