@@ -110,7 +110,8 @@ func (e *Exec) Launch(ctx context.Context, s Spec) error {
 		args = append(args, "--ref", s.Ref)
 	}
 	if s.StartRef != "" {
-		args = append(args, "--start-ref", s.StartRef)
+		// tbhbdev now refuses --start-ref unless the same ref is also in --fetch-ref.
+		args = append(args, "--start-ref", s.StartRef, "--fetch-ref", s.StartRef)
 	}
 	args = append(args, s.Name, brief)
 	out, err := e.run(ctx, args...)
