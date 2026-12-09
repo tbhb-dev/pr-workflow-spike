@@ -21,13 +21,28 @@ import (
 
 var testT = config.Timeouts{
 	CIWait: time.Hour, Reconcile: time.Minute, InQueue: time.Hour, Refusal: time.Second, SlotGrant: time.Minute,
-	HeartbeatTimeout: time.Minute, RunDeadline: time.Hour, ClaimScheduleToStart: time.Minute, RunScheduleToStart: time.Minute,
+	HeartbeatTimeout: time.Minute, RunDeadline: time.Hour, MainWait: 20 * time.Minute, ClaimScheduleToStart: time.Minute, RunScheduleToStart: time.Minute,
 }
 
 // fakeGH serves ReadPR from a function of the call count, and records the other GitHub activities.
 type fakeGH struct {
-	read func(n int) wf.PRState
-	n    int
+	read   func(n int) wf.PRState
+	n      int
+	main   func(n int) string // ReadMain's result by call count; nil means success
+	mains  int
+	closed []int
+}
+
+func (f *fakeGH) ReadMain(context.Context, string, string) (string, error) {
+	f.mains++
+	if f.main == nil {
+		return "success", nil
+	}
+	return f.main(f.mains), nil
+}
+func (f *fakeGH) CloseIssue(_ context.Context, _ string, n int) error {
+	f.closed = append(f.closed, n)
+	return nil
 }
 
 func (f *fakeGH) ReadPR(context.Context, string, int) (wf.PRState, error) {
@@ -47,6 +62,8 @@ func newEnv(t *testing.T, f *fakeGH) *testsuite.TestWorkflowEnvironment {
 	env.RegisterActivityWithOptions(f.ReadPR, activity.RegisterOptions{Name: wf.ActReadPR})
 	env.RegisterActivityWithOptions(f.Record, activity.RegisterOptions{Name: wf.ActRecordApply})
 	env.RegisterActivityWithOptions(f.Comment, activity.RegisterOptions{Name: wf.ActComment})
+	env.RegisterActivityWithOptions(f.ReadMain, activity.RegisterOptions{Name: wf.ActReadMain})
+	env.RegisterActivityWithOptions(f.CloseIssue, activity.RegisterOptions{Name: wf.ActCloseIssue})
 	env.RegisterActivityWithOptions(f.Merge, activity.RegisterOptions{Name: wf.ActMergePR})
 	return env
 }
@@ -216,6 +233,61 @@ func TestRunLaunchRefused(t *testing.T) {
 	}
 	if res.LaunchError != "bad request" || res.Launched || harness != 1 {
 		t.Fatalf("res=%+v harness calls=%d", res, harness)
+	}
+}
+
+func mergedPR() wf.PRState {
+	return wf.PRState{Number: 7, Merged: true, MergeSHA: "m1", Issue: 34}
+}
+
+// After the merge the workflow waits for main's runs; green closes the issue and ends in done.
+func TestMainGreenIsDone(t *testing.T) {
+	f := &fakeGH{read: func(int) wf.PRState { return mergedPR() }}
+	f.main = func(n int) string {
+		if n < 3 {
+			return "pending"
+		}
+		return "success"
+	}
+	env := newEnv(t, f)
+	var pv PRView
+	env.RegisterDelayedCallback(func() { pv = view(t, env) }, 30*time.Second)
+	env.ExecuteWorkflow(PR, prInput())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if pv.Stage != "main" {
+		t.Fatalf("stage while waiting: %q", pv.Stage)
+	}
+	if v := view(t, env); v.Stage != "done" {
+		t.Fatalf("stage: %q", v.Stage)
+	}
+	if len(f.closed) != 1 || f.closed[0] != 34 {
+		t.Fatalf("closed issues: %v", f.closed)
+	}
+}
+
+// No runs within the limit is main-unknown, never done, and the issue stays open.
+func TestMainTimeoutIsUnknown(t *testing.T) {
+	f := &fakeGH{read: func(int) wf.PRState { return mergedPR() }, main: func(int) string { return "none" }}
+	env := newEnv(t, f)
+	env.ExecuteWorkflow(PR, prInput())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	v := view(t, env)
+	if v.Stage != "main-unknown" || len(v.Reactions) == 0 || len(f.closed) != 0 {
+		t.Fatalf("stage=%q reactions=%v closed=%v", v.Stage, v.Reactions, f.closed)
+	}
+}
+
+// A red main is recorded as main-red and closes nothing.
+func TestMainRedIsNotDone(t *testing.T) {
+	f := &fakeGH{read: func(int) wf.PRState { return mergedPR() }, main: func(int) string { return "failure" }}
+	env := newEnv(t, f)
+	env.ExecuteWorkflow(PR, prInput())
+	if v := view(t, env); v.Stage != "main-red" || len(f.closed) != 0 {
+		t.Fatalf("stage=%q closed=%v", v.Stage, f.closed)
 	}
 }
 
