@@ -49,6 +49,14 @@ func TestSignalPR(t *testing.T) {
 	}
 }
 
+func TestClosedIssue(t *testing.T) {
+	for body, want := range map[string]int{"Refs #34": 34, "refs #5 and more": 5, "Closes #7": 0, "no link": 0, "": 0} {
+		if got := closedIssue(body); got != want {
+			t.Errorf("closedIssue(%q) = %d, want %d", body, got, want)
+		}
+	}
+}
+
 func TestLatestReviewBody(t *testing.T) {
 	long := strings.Repeat("x", maxReviewBrief+10)
 	revs := []ghclient.Review{

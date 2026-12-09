@@ -29,6 +29,8 @@ const (
 	ActOpenPR             = "OpenPR"
 	ActClassifyFailedJobs = "ClassifyFailedJobs"
 	ActCheckMergeable     = "CheckMergeable"
+	ActReadMain           = "ReadMain"
+	ActCloseIssue         = "CloseIssue"
 	// Intake and liveness.
 	ActEnsureAdmission = "EnsureAdmission"
 	ActAlive           = "AliveWorkflows"
@@ -68,6 +70,11 @@ type Event struct {
 	Branch     string `json:"branch"`
 	Issue      int    `json:"issue"`
 	Label      string `json:"label,omitempty"` // issues: the label a labeled or unlabeled delivery is about
+	// Reason is why a PR was dequeued (pull_request) or a merge group destroyed. Conclusion and RunID describe a
+	// check or workflow run; for a merge group's, Branch is the queue ref.
+	Reason     string `json:"reason,omitempty"`
+	Conclusion string `json:"conclusion,omitempty"`
+	RunID      int64  `json:"run_id,omitempty"`
 }
 
 // PRState is what ReadPR returns.
@@ -84,6 +91,8 @@ type PRState struct {
 	ApprovedAtHead bool // an APPROVED review whose commit is the head
 	BlockedAtHead  bool // a CHANGES_REQUESTED review whose commit is the head
 	InQueue        bool
+	MergeSHA       string // the merge commit on main, once merged
+	Issue          int    // the issue the PR body references ("Refs #N"), or 0
 	CI             string // none, pending, success, failure
 	FailedSummary  string
 }

@@ -15,12 +15,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
@@ -62,6 +64,7 @@ func (a *A) ReadPR(ctx context.Context, repo string, n int) (wf.PRState, error) 
 	st := wf.PRState{
 		Number: n, Open: p.State == "open", Merged: p.Merged, Draft: p.Draft, HeadSHA: p.HeadSHA, HeadRef: p.HeadRef,
 		BaseRef: p.BaseRef, MergeableState: p.MergeableState, ReviewDecision: p.ReviewDecision, InQueue: p.MergeQueueEntry != nil,
+		MergeSHA: p.MergeSHA, Issue: closedIssue(p.Body),
 	}
 	if !st.Open {
 		return st, nil
@@ -97,6 +100,31 @@ func (a *A) ReadPR(ctx context.Context, repo string, n int) (wf.PRState, error) 
 		}
 	}
 	return st, nil
+}
+
+var closesRe = regexp.MustCompile(`(?i)\brefs?\s+#(\d+)`)
+
+// closedIssue is the issue a PR body references ("Refs #N"; a closing keyword would make GitHub close it at merge), or 0.
+func closedIssue(body string) int {
+	m := closesRe.FindStringSubmatch(body)
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
+// ReadMain rolls up the check runs on a commit of main: none, pending, success or failure.
+func (a *A) ReadMain(ctx context.Context, repo, sha string) (string, error) {
+	a.GH.Fresh()
+	ch, err := a.GH.ChecksForSHA(ctx, repo, sha)
+	return ch.Conclusion, err
+}
+
+// CloseIssue closes an issue as completed. Closing a closed issue is a no-op, so a retry is safe.
+func (a *A) CloseIssue(ctx context.Context, repo string, n int) error {
+	_, err := a.GH.REST(ctx, "PATCH", fmt.Sprintf("/repos/%s/issues/%d", repo, n), map[string]any{"state": "closed", "state_reason": "completed"})
+	return err
 }
 
 // maxReviewBrief bounds the review text that goes into a fix brief.
@@ -293,6 +321,7 @@ func (a *A) RecordApplied(_ context.Context, delivery, workflowID string) error 
 // every open agent PR. The delivery ID is the same everywhere, so each workflow dedupes it.
 func (a *A) SignalPR(ctx context.Context, ev wf.Event) (int, error) {
 	targets := []int{}
+	var extra []string // workflow IDs of merged PRs waiting on main
 	if ev.PR > 0 {
 		targets = append(targets, ev.PR)
 	} else {
@@ -309,9 +338,23 @@ func (a *A) SignalPR(ctx context.Context, ev wf.Event) (int, error) {
 				targets = append(targets, p.Number)
 			}
 		}
+		// A merged PR waiting for main's runs is no longer open; it still needs these events.
+		q := fmt.Sprintf("%s = %q AND %s = %q AND %s = %q AND ExecutionStatus = \"Running\"",
+			wf.SARepo, ev.Repo, wf.SALoop, "pr", wf.SAStage, "main")
+		resp, err := a.TC.ListWorkflow(ctx, &workflowservice.ListWorkflowExecutionsRequest{Query: q})
+		if err != nil {
+			return 0, err
+		}
+		for _, e := range resp.GetExecutions() {
+			extra = append(extra, e.GetExecution().GetWorkflowId())
+		}
 	}
+	ids := extra
 	for _, n := range targets {
-		err := a.TC.SignalWorkflow(ctx, workflows.PRID(ev.Repo, n), "", wf.SigEvent, ev)
+		ids = append(ids, workflows.PRID(ev.Repo, n))
+	}
+	for _, id := range ids {
+		err := a.TC.SignalWorkflow(ctx, id, "", wf.SigEvent, ev)
 		// NotFound covers both a missing workflow and one that already completed
 		// ("workflow execution already completed"): nothing to deliver, so no retry.
 		var nf *serviceerror.NotFound
@@ -319,7 +362,7 @@ func (a *A) SignalPR(ctx context.Context, ev wf.Event) (int, error) {
 			return 0, err
 		}
 	}
-	return len(targets), nil
+	return len(ids), nil
 }
 
 // ---------- the cap singleton ----------
