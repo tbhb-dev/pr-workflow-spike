@@ -15,7 +15,11 @@ import (
 	"strconv"
 	"strings"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/runid"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/telemetry"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
 )
 
@@ -43,8 +47,30 @@ func Handler(reg *runid.Registry, s Signaler, p Publisher) http.Handler {
 	mux.HandleFunc("POST /agent/v1/signal", h.report("", map[string]bool{"ready-for-review": true, "fix-pushed": true, "needs-human": true}))
 	mux.HandleFunc("POST /agent/v1/verdict", h.report("", map[string]bool{"approve": true, "request-changes": true}))
 	mux.HandleFunc("GET /agent/v1/next", h.next)
-	return mux
+	return traced(mux)
 }
+
+// traced runs each call as a span in the agent run's own trace (the CLI passes the run's traceparent) and counts
+// it by call and status. Which run it is gets added once the identity resolves (auth).
+func traced(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		ctx, span := telemetry.Tracer().Start(telemetry.Extract(r.Context(), r.Header.Get("traceparent")), "agent.api."+call,
+			trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(attribute.String("run.identity", r.Header.Get(IdentityHeader))))
+		defer span.End()
+		sw := &statusWriter{ResponseWriter: w, code: 200}
+		next.ServeHTTP(sw, r.WithContext(ctx))
+		span.SetAttributes(attribute.Int("http.status_code", sw.code))
+		telemetry.Count(ctx, "spike_identity_call_total", "call", call, "status", strconv.Itoa(sw.code))
+	})
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	code int
+}
+
+func (s *statusWriter) WriteHeader(c int) { s.code = c; s.ResponseWriter.WriteHeader(c) }
 
 type api struct {
 	reg *runid.Registry
@@ -82,6 +108,9 @@ func (a *api) auth(w http.ResponseWriter, r *http.Request) (runid.Record, bool) 
 		fail(w, http.StatusUnauthorized, "unauthorized", "the run identity and bearer do not match a run")
 		return rec, false
 	}
+	k := telemetry.ParseWorkflowID(rec.Workflow)
+	k.Run = rec.RunID
+	trace.SpanFromContext(r.Context()).SetAttributes(append(k.Attrs(), attribute.String("run.step", rec.Step))...)
 	return rec, true
 }
 

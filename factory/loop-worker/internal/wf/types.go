@@ -61,15 +61,16 @@ const (
 
 // Event is what the NATS consumer hands a workflow: one GitHub delivery, reduced.
 type Event struct {
-	DeliveryID string `json:"delivery_id"`
-	Event      string `json:"event"`
-	Action     string `json:"action"`
-	Repo       string `json:"repo"`
-	PR         int    `json:"pr"`
-	HeadSHA    string `json:"head_sha"`
-	Branch     string `json:"branch"`
-	Issue      int    `json:"issue"`
-	Label      string `json:"label,omitempty"` // issues: the label a labeled or unlabeled delivery is about
+	Traceparent string `json:"traceparent,omitempty"` // the webhook span that started this step
+	DeliveryID  string `json:"delivery_id"`
+	Event       string `json:"event"`
+	Action      string `json:"action"`
+	Repo        string `json:"repo"`
+	PR          int    `json:"pr"`
+	HeadSHA     string `json:"head_sha"`
+	Branch      string `json:"branch"`
+	Issue       int    `json:"issue"`
+	Label       string `json:"label,omitempty"` // issues: the label a labeled or unlabeled delivery is about
 	// Reason is why a PR was dequeued (pull_request) or a merge group destroyed. Conclusion and RunID describe a
 	// check or workflow run; for a merge group's, Branch is the queue ref.
 	Reason     string `json:"reason,omitempty"`
