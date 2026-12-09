@@ -24,10 +24,10 @@ type StreamSummary struct {
 	Consumer                                     string
 }
 
-// Deps is everything the UI reads. All of it is read-only.
 // BuildID is the worker-versioning build id this process runs, shown on every page (set by serve).
 var BuildID string
 
+// Deps is everything the UI reads. All of it is read-only.
 type Deps struct {
 	Visibility Visibility
 	Deliveries func(n int) []model.Delivery

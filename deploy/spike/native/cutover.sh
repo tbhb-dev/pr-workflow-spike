@@ -50,9 +50,10 @@ start_drainer() { # instance build-id: worker-only, same host, so pinned workflo
     >>"$S/logs/drain-$inst-$id.log" 2>&1 &
   echo $! >"$S/run/drain-$inst-$id.pid"; log "drainer for $inst on build $id pid $!"
 }
-wait_pollers() { # build id: its workflow task queue has pollers
+wait_pollers() { # build id: the main workflow task queue lists pollers for it (unversioned workers have no version to describe)
+  [ "$1" = unversioned ] && { sleep 5; return 0; }
   for _ in $(seq 40); do
-    tcli worker deployment describe-version --deployment-name "$DEPLOYMENT" --build-id "$1" 2>/dev/null | grep -q 'workflow' && return 0
+    tcli worker deployment describe-version --deployment-name "$DEPLOYMENT" --build-id "$1" 2>/dev/null | grep -qE '^[[:space:]]+loops[[:space:]]+workflow' && return 0
     sleep 1
   done
   return 1
@@ -78,8 +79,10 @@ cutover() {
     for i in edge worker; do stop_pid "$S/run/$i.pid"; stop_pid "$S/run/drain-$i-$old.pid"; start_full "$i" "$old"; done
     return 1
   fi
-  tcli worker deployment set-current-version --deployment-name "$DEPLOYMENT" --build-id "$new" --yes >>"$S/logs/deploy.log" 2>&1 ||
-    { log "set-current-version $new failed"; return 1; }
+  # "unversioned" is not a build id: going back to the pre-versioning binary sets the deployment's current to unversioned.
+  local target=(--build-id "$new"); [ "$new" = unversioned ] && target=(--unversioned)
+  tcli worker deployment set-current-version --deployment-name "$DEPLOYMENT" "${target[@]}" --yes >>"$S/logs/deploy.log" 2>&1 ||
+    { log "set-current-version $new failed: $new is running as edge and worker, $old is a drainer, deploy/current still says $old; rerun rollback.sh or deploy.sh"; return 1; }
   [ "$old" != "$new" ] && echo "$old" >"$D/previous"
   echo "$new" >"$D/current"
   log "current build is now $new (previous $old)"
