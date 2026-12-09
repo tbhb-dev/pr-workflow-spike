@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+load("//factory:go.bzl", "go_library")
+
+go_library(
+    name = "wf",
+    srcs = ["types.go"],
+    importpath = "github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf",
+    visibility = ["//factory/loop-worker:__subpackages__"],
+)

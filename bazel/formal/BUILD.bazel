@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
+
+exports_files(["model_check.sh"])
+
+# The pinned Temurin 21 JRE for the host platform (copied from tbhbdev's pins).
+config_setting(
+    name = "macos_arm64",
+    constraint_values = ["@platforms//os:macos", "@platforms//cpu:arm64"],
+)
+
+config_setting(
+    name = "macos_x86_64",
+    constraint_values = ["@platforms//os:macos", "@platforms//cpu:x86_64"],
+)
+
+config_setting(
+    name = "linux_arm64",
+    constraint_values = ["@platforms//os:linux", "@platforms//cpu:arm64"],
+)
+
+config_setting(
+    name = "linux_x86_64",
+    constraint_values = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+)
+
+filegroup(
+    name = "jre_tree",
+    srcs = select({
+        ":linux_arm64": ["@spike_jre_linux_arm64//:tree"],
+        ":linux_x86_64": ["@spike_jre_linux_x86_64//:tree"],
+        ":macos_arm64": ["@spike_jre_macos_arm64//:tree"],
+        ":macos_x86_64": ["@spike_jre_macos_x86_64//:tree"],
+    }),
+)
+
+filegroup(
+    name = "java",
+    srcs = select({
+        ":linux_arm64": ["@spike_jre_linux_arm64//:bin/java"],
+        ":linux_x86_64": ["@spike_jre_linux_x86_64//:bin/java"],
+        ":macos_arm64": ["@spike_jre_macos_arm64//:bin/java"],
+        ":macos_x86_64": ["@spike_jre_macos_x86_64//:bin/java"],
+    }),
+)
+
+bzl_library(
+    name = "defs",
+    srcs = ["defs.bzl"],
+    visibility = ["//visibility:public"],
+)

@@ -15,3 +15,73 @@ python.toolchain(
     is_default = True,
     python_version = "3.13",
 )
+
+# Formal-model rules (copied from tbhbdev's tbhb_rules_tla and tbhb_rules_alloy; see bazel/formal).
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
+bazel_dep(name = "platforms", version = "1.1.0")
+
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+# TLC v1.7.4 (the last stable release; the v1.8.0 prerelease's jar is rebuilt in place).
+http_file(
+    name = "spike_tla2tools",
+    downloaded_file_path = "tla2tools.jar",
+    sha256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+    url = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
+)
+
+http_file(
+    name = "spike_alloy",
+    downloaded_file_path = "alloy.jar",
+    sha256 = "6b8c1cb5bc93bedfc7c61435c4e1ab6e688a242dc702a394628d9a9801edb78d",
+    url = "https://github.com/AlloyTools/org.alloytools.alloy/releases/download/v6.2.0/org.alloytools.alloy.dist.jar",
+)
+
+_JRE_TREE = """
+filegroup(name = "tree", srcs = glob(["**"], exclude = ["**/* *"]), visibility = ["//visibility:public"])
+exports_files(["bin/java"])
+"""
+
+http_archive(
+    name = "spike_jre_linux_x86_64",
+    build_file_content = _JRE_TREE,
+    sha256 = "a535a1df9c6284d9618872984e026ae0352d1f7e9e0605425c0e6114f47351dd",
+    strip_prefix = "jdk-21.0.13+9-jre",
+    url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jre_x64_linux_hotspot_21.0.13_9.tar.gz",
+)
+
+http_archive(
+    name = "spike_jre_linux_arm64",
+    build_file_content = _JRE_TREE,
+    sha256 = "b1734db7ade49c3f6acc6ae06233b8c2dd90e3e2f00f67000ae1c972aaa64d8c",
+    strip_prefix = "jdk-21.0.13+9-jre",
+    url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13_9.tar.gz",
+)
+
+http_archive(
+    name = "spike_jre_macos_x86_64",
+    build_file_content = _JRE_TREE,
+    sha256 = "c909674b1c10c261b9a3fb7e9c0efebd303e33f88a4fe84be7135b5e2d711f89",
+    strip_prefix = "jdk-21.0.13+9-jre/Contents/Home",
+    url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jre_x64_mac_hotspot_21.0.13_9.tar.gz",
+)
+
+http_archive(
+    name = "spike_jre_macos_arm64",
+    build_file_content = _JRE_TREE,
+    sha256 = "225bab0a09491ef06835488cd942f5d2befa9a0410a2484f0c8bbcf7506ec09a",
+    strip_prefix = "jdk-21.0.13+9-jre/Contents/Home",
+    url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jre_aarch64_mac_hotspot_21.0.13_9.tar.gz",
+)
+
+# Go module dependencies of factory/loop-worker, from go.work.
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+go_deps.from_file(go_work = "//:go.work")
+use_repo(
+    go_deps,
+    "com_github_stretchr_testify",
+    "io_temporal_go_api",
+    "io_temporal_go_sdk",
+    "net_pgregory_rapid",
+)

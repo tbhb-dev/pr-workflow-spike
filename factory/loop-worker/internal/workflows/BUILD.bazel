@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+load("//factory:go.bzl", "go_library", "go_test")
+
+go_library(
+    name = "workflows",
+    srcs = [
+        "intake.go",
+        "workflows.go",
+    ],
+    importpath = "github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/workflows",
+    visibility = ["//factory/loop-worker:__subpackages__"],
+    deps = [
+        "//factory/loop-worker/internal/config",
+        "//factory/loop-worker/internal/wf",
+        "@io_temporal_go_api//enums/v1:enums",
+        "@io_temporal_go_sdk//temporal",
+        "@io_temporal_go_sdk//workflow",
+    ],
+)
+
+# Race-enabled (the factory/go.bzl wrapper). The model, property and replay-vs-model
+# tests (model_test.go, prop_test.go, replay_model_test.go) are listed once they exist.
+go_test(
+    name = "workflows_test",
+    srcs = glob(["*_test.go"]),
+    data = glob(["testdata/**"]),
+    embed = [":workflows"],
+    deps = [
+        "//factory/loop-worker/internal/config",
+        "//factory/loop-worker/internal/wf",
+        "@com_github_stretchr_testify//mock",
+        "@io_temporal_go_api//history/v1:history",
+        "@io_temporal_go_sdk//activity",
+        "@io_temporal_go_sdk//client",
+        "@io_temporal_go_sdk//converter",
+        "@io_temporal_go_sdk//interceptor",
+        "@io_temporal_go_sdk//log",
+        "@io_temporal_go_sdk//testsuite",
+        "@io_temporal_go_sdk//worker",
+        "@net_pgregory_rapid//:rapid",
+    ],
+)
