@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
@@ -84,6 +85,19 @@ type PRView struct {
 	LastError   string // the last launch refusal or parking message
 	// Merge is the last local mergeability check, run after a push to the base branch.
 	Merge *wf.MergeCheck
+	// Main is the decision recorded for each failed job of main's CI after the merge, for the UI.
+	Main []MainDecision
+	// MainSHA is the merge commit whose CI the workflow watches after the merge.
+	MainSHA string
+}
+
+// MainDecision is what the workflow decided for one failed job of main's CI, and why.
+type MainDecision struct {
+	SHA      string
+	Job      string
+	Class    string
+	Decision string // rerun, attach, fix or none
+	Reason   string
 }
 
 const (
@@ -286,6 +300,9 @@ func PR(ctx workflow.Context, in PRInput) error {
 		if st.Merged || !st.Open {
 			view.Stage = map[bool]string{true: "merged", false: "closed"}[st.Merged]
 			setStage(ctx, view.Stage)
+			if st.Merged && workflow.GetVersion(ctx, "main-ci", workflow.DefaultVersion, 1) >= 1 {
+				return watchMain(ctx, in, &view, waitFor)
+			}
 			return nil
 		}
 		// A push to the base branch: check locally whether this PR still merges. GitHub's MergeableState stays
@@ -870,4 +887,106 @@ func WrongHost(ctx workflow.Context, in RunWFInput) (string, error) {
 		return "claimed on " + cr.Host + ", sent to " + other + ": " + err.Error(), nil
 	}
 	return "claimed on " + cr.Host + ", sent to " + other + ": ran", nil
+}
+
+// decideMain decides what to do about one failed job of main's CI. Attribution comes first: a job that
+// was already red before the merge is not this PR's doing. A rerun needs an infrastructure class or a
+// flaky history on main, and is spent once per job per commit. Anything else is the PR's to fix forward.
+func decideMain(j wf.MainJob, reran bool) (decision, reason string) {
+	switch {
+	case j.PrevRed:
+		return "attach", "the job was already red on the commit before the merge"
+	case reran:
+		return "none", "already rerun once on this commit"
+	case j.Rerunnable:
+		return "rerun", "infrastructure class " + j.Class
+	case j.Flaky:
+		return "rerun", "the job's history on main shows it flaking"
+	}
+	return "fix", "class " + j.Class + " is not rerunnable"
+}
+
+func (v *PRView) decided(d MainDecision) {
+	for _, x := range v.Main {
+		if x == d {
+			return
+		}
+	}
+	v.Main = append(v.Main, d)
+}
+
+// watchMain follows main's CI at the merge commit after a merge. It reruns infrastructure and flaky
+// failures once, attaches a failure that was already red before the merge to a main-broken incident,
+// and leaves the rest as a PR-caused red main. It never reverts.
+func watchMain(ctx workflow.Context, in PRInput, view *PRView, waitFor func(time.Duration)) error {
+	reran := map[string]bool{} // sha/job -> a rerun was spent; only looked up, never iterated
+	deadline := workflow.Now(ctx).Add(in.T.CIWait)
+	for {
+		var ms wf.MainState
+		if err := workflow.ExecuteActivity(act(ctx, "loops-github", 5*time.Minute, 0, 5), wf.ActReadMainCI, in.Repo, in.PR).Get(ctx, &ms); err != nil {
+			return err
+		}
+		view.MainSHA = ms.SHA
+		switch ms.CI {
+		case "success":
+			view.Stage = "main-green"
+			setStage(ctx, view.Stage)
+			return nil
+		case "failure":
+		default:
+			if workflow.Now(ctx).After(deadline) {
+				return temporal.NewApplicationError("main CI never finished for "+ms.SHA, "MainCITimeout")
+			}
+			waitFor(in.T.Reconcile)
+			continue
+		}
+		var rerun []int64
+		var attached, fix []string
+		for _, j := range ms.Jobs {
+			key := ms.SHA + "/" + j.Job
+			d, why := decideMain(j, reran[key])
+			view.decided(MainDecision{SHA: ms.SHA, Job: j.Job, Class: j.Class, Decision: d, Reason: why})
+			switch d {
+			case "rerun":
+				reran[key] = true
+				dup := false
+				for _, id := range rerun {
+					dup = dup || id == j.RunID
+				}
+				if !dup {
+					rerun = append(rerun, j.RunID)
+				}
+			case "attach":
+				attached = append(attached, j.Job)
+			case "fix", "none": // not rerunnable, or the one rerun is spent
+				fix = append(fix, j.Job)
+			}
+		}
+		if len(rerun) > 0 {
+			for _, id := range rerun {
+				if err := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActRerunCI, in.Repo, id).Get(ctx, nil); err != nil {
+					return err
+				}
+			}
+			waitFor(in.T.Reconcile)
+			continue
+		}
+		if len(attached) > 0 {
+			msg := fmt.Sprintf("Main is red at %s, but %s was already red on %s before this merge. This pull request is not the cause; the failure is attached to a main-broken incident.",
+				ms.SHA, strings.Join(attached, ", "), ms.Prev)
+			if err := workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActComment, in.Repo, in.PR, msg).Get(ctx, nil); err != nil {
+				return err
+			}
+		}
+		switch {
+		case len(fix) > 0: // the PR's own red: a fix-forward run is the next step, never a revert
+			view.Stage = "main-red"
+		case len(attached) > 0:
+			view.Stage = "main-broken"
+		default:
+			return nil // red with no failed job to name: nothing to decide
+		}
+		setStage(ctx, view.Stage)
+		return nil
+	}
 }

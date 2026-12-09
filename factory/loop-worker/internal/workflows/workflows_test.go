@@ -28,6 +28,16 @@ var testT = config.Timeouts{
 type fakeGH struct {
 	read func(n int) wf.PRState
 	n    int
+	main func(n int) wf.MainState // main's CI after the merge; nil means green
+	mn   int
+}
+
+func (f *fakeGH) ReadMainCI(context.Context, string, int) (wf.MainState, error) {
+	f.mn++
+	if f.main == nil {
+		return wf.MainState{SHA: "m1", CI: "success"}, nil
+	}
+	return f.main(f.mn), nil
 }
 
 func (f *fakeGH) ReadPR(context.Context, string, int) (wf.PRState, error) {
@@ -47,6 +57,7 @@ func newEnv(t *testing.T, f *fakeGH) *testsuite.TestWorkflowEnvironment {
 	env.RegisterActivityWithOptions(f.ReadPR, activity.RegisterOptions{Name: wf.ActReadPR})
 	env.RegisterActivityWithOptions(f.Record, activity.RegisterOptions{Name: wf.ActRecordApply})
 	env.RegisterActivityWithOptions(f.Comment, activity.RegisterOptions{Name: wf.ActComment})
+	env.RegisterActivityWithOptions(f.ReadMainCI, activity.RegisterOptions{Name: wf.ActReadMainCI})
 	env.RegisterActivityWithOptions(f.Merge, activity.RegisterOptions{Name: wf.ActMergePR})
 	return env
 }
