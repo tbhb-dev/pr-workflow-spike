@@ -5,3 +5,4 @@
 .bazelrc.user
 __pycache__/
 *.pyc
+MODULE.bazel.lock

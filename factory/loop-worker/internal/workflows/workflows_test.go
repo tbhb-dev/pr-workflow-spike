@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Tony Burns
+
+package workflows
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/config"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
+)
+
+var testT = config.Timeouts{
+	CIWait: time.Hour, Reconcile: time.Minute, InQueue: time.Hour, Refusal: time.Second, SlotGrant: time.Minute,
+	HeartbeatTimeout: time.Minute, RunDeadline: time.Hour, ClaimScheduleToStart: time.Minute, RunScheduleToStart: time.Minute,
+}
+
+// fakeGH serves ReadPR from a function of the call count, and records the other GitHub activities.
+type fakeGH struct {
+	read func(n int) wf.PRState
+	n    int
+}
+
+func (f *fakeGH) ReadPR(context.Context, string, int) (wf.PRState, error) {
+	f.n++
+	return f.read(f.n), nil
+}
+func (f *fakeGH) Record(context.Context, string, string) error               { return nil }
+func (f *fakeGH) Comment(context.Context, string, int, string) error         { return nil }
+func (f *fakeGH) Merge(context.Context, string, int, string) (string, error) { return "enqueued", nil }
+
+func newEnv(t *testing.T, f *fakeGH) *testsuite.TestWorkflowEnvironment {
+	var s testsuite.WorkflowTestSuite
+	env := s.NewTestWorkflowEnvironment()
+	env.SetTestTimeout(10 * time.Minute)
+	env.RegisterWorkflow(PR)
+	env.RegisterWorkflow(Run)
+	env.RegisterActivityWithOptions(f.ReadPR, activity.RegisterOptions{Name: wf.ActReadPR})
+	env.RegisterActivityWithOptions(f.Record, activity.RegisterOptions{Name: wf.ActRecordApply})
+	env.RegisterActivityWithOptions(f.Comment, activity.RegisterOptions{Name: wf.ActComment})
+	env.RegisterActivityWithOptions(f.Merge, activity.RegisterOptions{Name: wf.ActMergePR})
+	return env
+}
+
+func prInput() PRInput { return PRInput{Repo: "o/r", PR: 7, T: testT, Class: "default"} }
+
+func view(t *testing.T, env *testsuite.TestWorkflowEnvironment) PRView {
+	t.Helper()
+	v, err := env.QueryWorkflow(wf.QueryState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pv PRView
+	if err := v.Get(&pv); err != nil {
+		t.Fatal(err)
+	}
+	return pv
+}
+
+func green(head string) wf.PRState {
+	return wf.PRState{Number: 7, Open: true, HeadSHA: head, HeadRef: "agent/x", CI: "success", MergeableState: "clean"}
+}
+
+// The verdict an agent reports for the running review ends the review step, and GO leads to the merge.
+func TestVerdictEndsReview(t *testing.T) {
+	f := &fakeGH{}
+	f.read = func(n int) wf.PRState {
+		st := green("h1")
+		if n >= 3 { // after the verdict, GitHub shows the merge
+			st.Merged, st.Open = true, false
+		}
+		return st
+	}
+	env := newEnv(t, f)
+	reviews := 0
+	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(func(_ any, in RunWFInput) (wf.RunResult, error) {
+		if in.Run.Profile == wf.ProfileReview {
+			reviews++
+		}
+		return wf.RunResult{}, nil
+	}).After(time.Hour)
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(wf.SigAgent, wf.AgentSignal{Run: view(t, env).Active, Kind: wf.VerdictApprove, Note: "ok"})
+	}, 2*time.Minute)
+	env.ExecuteWorkflow(PR, prInput())
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("workflow: %v", env.GetWorkflowError())
+	}
+	if f.n < 3 {
+		t.Fatalf("expected the workflow to read again after the verdict, reads=%d", f.n)
+	}
+}
+
+func TestVerdictReactionIsVisible(t *testing.T) {
+	f := &fakeGH{}
+	f.read = func(n int) wf.PRState { return green("h1") }
+	env := newEnv(t, f)
+	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(wf.RunResult{}, nil).After(time.Hour)
+	var pv PRView
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(wf.SigAgent, wf.AgentSignal{Run: view(t, env).Active, Kind: wf.VerdictRequestChanges, Note: "no"})
+	}, 2*time.Minute)
+	env.RegisterDelayedCallback(func() { pv = view(t, env) }, 3*time.Minute)
+	env.RegisterDelayedCallback(func() { env.CancelWorkflow() }, 4*time.Minute)
+	env.ExecuteWorkflow(PR, prInput())
+	if len(pv.Reactions) == 0 || !strings.Contains(pv.Reactions[0], "ended the review step") {
+		t.Fatalf("reactions: %v", pv.Reactions)
+	}
+	if pv.Verdicts[pv.Children[0]] != wf.VerdictRequestChanges {
+		t.Fatalf("verdicts: %v children %v", pv.Verdicts, pv.Children)
+	}
+}
+
+// F17: a fix run that never launched is not a spent fix.
+func TestNeverLaunchedIsNotAFix(t *testing.T) {
+	f := &fakeGH{}
+	f.read = func(n int) wf.PRState {
+		st := green("h1")
+		if n <= 2 {
+			st.CI, st.FailedSummary = "failure", "bazel: failure"
+		}
+		if n >= 4 {
+			st.Merged, st.Open = true, false
+		}
+		return st
+	}
+	env := newEnv(t, f)
+	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(wf.RunResult{Launched: false}, nil)
+	var pv PRView
+	env.RegisterDelayedCallback(func() { pv = view(t, env) }, 30*time.Second)
+	env.ExecuteWorkflow(PR, prInput())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if pv.Fixes != 0 || pv.Unlaunched == 0 {
+		t.Fatalf("fixes=%d unlaunched=%d", pv.Fixes, pv.Unlaunched)
+	}
+}
+
+// F17: a non-retryable launch refusal fails the PR workflow now, with the message in its state and error.
+func TestLaunchRefusedFailsFast(t *testing.T) {
+	f := &fakeGH{}
+	f.read = func(int) wf.PRState {
+		st := green("h1")
+		st.CI, st.FailedSummary = "failure", "bazel: failure"
+		return st
+	}
+	env := newEnv(t, f)
+	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(wf.RunResult{LaunchError: "request --start-ref must also appear in --fetch-ref"}, nil)
+	env.ExecuteWorkflow(PR, prInput())
+	err := env.GetWorkflowError()
+	if err == nil || !strings.Contains(err.Error(), "must also appear in --fetch-ref") {
+		t.Fatalf("error: %v", err)
+	}
+	if f.n != 1 {
+		t.Fatalf("expected one read, got %d", f.n)
+	}
+}
+
+// F18: a review run that hit the provider's usage limit is a quota event, not a spent round.
+func TestQuotaIsNotASpentReview(t *testing.T) {
+	f := &fakeGH{}
+	f.read = func(n int) wf.PRState {
+		st := green("h1")
+		if n >= 4 {
+			st.ApprovedAtHead = true
+		}
+		if n >= 5 {
+			st.Merged, st.Open = true, false
+		}
+		return st
+	}
+	env := newEnv(t, f)
+	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(wf.RunResult{Launched: true, Quota: true, Account: "claude-admin"}, nil)
+	var pv PRView
+	env.RegisterDelayedCallback(func() { pv = view(t, env) }, 5*time.Minute)
+	env.ExecuteWorkflow(PR, prInput())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if pv.Reviews != 0 || pv.QuotaEvents < 2 {
+		t.Fatalf("reviews=%d quota=%d", pv.Reviews, pv.QuotaEvents)
+	}
+}
+
+// Run turns the activity's launch_refused error into a result with LaunchError, and does not retry it.
+func TestRunLaunchRefused(t *testing.T) {
+	var s testsuite.WorkflowTestSuite
+	env := s.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(Run)
+	harness := 0
+	env.RegisterActivityWithOptions(func(context.Context, string, string) (wf.ReserveReply, error) {
+		return wf.ReserveReply{Granted: true}, nil
+	}, activity.RegisterOptions{Name: "ReserveCap"})
+	env.RegisterActivityWithOptions(func(context.Context, string, string) error { return nil }, activity.RegisterOptions{Name: "ReleaseCap"})
+	env.RegisterActivityWithOptions(func(context.Context, string, []string) (string, error) { return "h", nil }, activity.RegisterOptions{Name: wf.ActPlaceRun})
+	env.RegisterActivityWithOptions(func(context.Context, wf.ClaimRequest) (wf.ClaimReply, error) { return wf.ClaimReply{Host: "h"}, nil }, activity.RegisterOptions{Name: wf.ActClaimHost})
+	env.RegisterActivityWithOptions(func(context.Context, string) error { return nil }, activity.RegisterOptions{Name: wf.ActRelease})
+	env.RegisterActivityWithOptions(func(context.Context, wf.HarnessRequest) (wf.HarnessReply, error) {
+		harness++
+		return wf.HarnessReply{}, temporal.NewNonRetryableApplicationError("bad request", wf.ErrLaunchRefused, nil)
+	}, activity.RegisterOptions{Name: wf.ActRunHarness})
+	env.ExecuteWorkflow(Run, RunWFInput{Run: wf.RunInput{Key: "o/r/7/fix/1-abc", Repo: "o/r", Profile: wf.ProfileFix, Branch: "agent/x"}, T: testT, Class: "default"})
+	var res wf.RunResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.LaunchError != "bad request" || res.Launched || harness != 1 {
+		t.Fatalf("res=%+v harness calls=%d", res, harness)
+	}
+}

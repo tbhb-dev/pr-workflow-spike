@@ -3,3 +3,4 @@
 
 [tools]
 bazelisk = "1.30.0"
+go = "1.27.3"
