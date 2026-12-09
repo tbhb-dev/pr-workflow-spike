@@ -500,11 +500,13 @@ func TestMissedReviewSignalIsReconciled(t *testing.T) {
 func TestEmptyReconcilesEscalate(t *testing.T) {
 	env, _, reconciles := reviewEnv(t, func(int) wf.ReviewReconcile { return wf.ReviewReconcile{Seen: "0 reviews at h1"} })
 	var comment string
-	env.RegisterActivityWithOptions(func(_ context.Context, _ string, _ int, body string) error { comment = body; return nil },
+	comments := 0
+	env.RegisterActivityWithOptions(func(_ context.Context, _ string, _ int, body string) error { comment = body; comments++; return nil },
 		activity.RegisterOptions{Name: wf.ActComment})
-	env.RegisterDelayedCallback(func() { env.CancelWorkflow() }, 3*time.Hour)
+	env.RegisterDelayedCallback(func() { env.CancelWorkflow() }, 5*time.Hour)
 	env.ExecuteWorkflow(PR, boundedInput())
-	if *reconciles < maxEmptyReconciles || !strings.Contains(comment, "0 reviews at h1") {
-		t.Fatalf("reconciles=%d comment=%q", *reconciles, comment)
+	// The stall escalates once and parks; it does not start another review run.
+	if *reconciles != maxEmptyReconciles || comments != 1 || !strings.Contains(comment, "0 reviews at h1") {
+		t.Fatalf("reconciles=%d comments=%d comment=%q", *reconciles, comments, comment)
 	}
 }

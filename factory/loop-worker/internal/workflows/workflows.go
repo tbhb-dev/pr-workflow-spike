@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -280,7 +281,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 		if react && ri.Profile == wf.ProfileReview {
 			var rb *reviewBound
 			if bounded {
-				rb = &reviewBound{head: view.Head, applied: &applied}
+				rb = &reviewBound{head: view.Head, applied: &applied, verdicts: view.Verdicts}
 			}
 			res, err = runReview(ctx, in, ri, verdictCh, rb)
 		} else {
@@ -599,6 +600,14 @@ func PR(ctx workflow.Context, in PRInput) error {
 				waitFor(30 * time.Second) // let GitHub show the review the agent posted
 				continue
 			}
+			var appErr *temporal.ApplicationError
+			if errors.As(err, &appErr) && appErr.Type() == "ReviewStalled" {
+				// The review launched and never answered: hand the PR to an operator, not another review run.
+				if eerr := escalate(res.Detail, st.HeadSHA); eerr != nil {
+					return eerr
+				}
+				continue
+			}
 			if react {
 				if uerr := unlaunched(res, err, &view.Reviews); uerr != nil {
 					return uerr
@@ -696,8 +705,9 @@ func runChild(ctx workflow.Context, in PRInput, ri wf.RunInput) (wf.RunResult, e
 // reviewBound is the deadline-and-reconcile state of a review wait: the head the review is about and the
 // workflow's set of applied dedupe keys.
 type reviewBound struct {
-	head    string
-	applied *[]string
+	head     string
+	applied  *[]string
+	verdicts map[string]string // the view's verdict per run, set when a reconcile applies one
 }
 
 const maxEmptyReconciles = 3
@@ -743,8 +753,9 @@ func runReview(ctx workflow.Context, in PRInput, ri wf.RunInput, verdicts workfl
 		rerr := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 3), wf.ActReconcileReview, in.Repo, in.PR, rb.head).Get(ctx, &rr)
 		if rerr == nil && rr.Found {
 			var dup bool
-			if *rb.applied, dup = remember(*rb.applied, wf.DedupeKey("review", ri.Key, rb.head)); !dup {
+			if *rb.applied, dup = remember(*rb.applied, wf.DedupeKey("review", strconv.FormatInt(rr.ReviewID, 10), rb.head)); !dup {
 				verdict, vnote = rr.Verdict, rr.Note // as if the signal had arrived
+				rb.verdicts[ri.Key] = verdict
 			}
 			continue // a dup means the signal is already in the channel
 		}
@@ -754,8 +765,7 @@ func runReview(ctx workflow.Context, in PRInput, ri wf.RunInput, verdicts workfl
 		lastSeen = rr.Seen
 		if empty++; empty >= maxEmptyReconciles {
 			msg := fmt.Sprintf("No review arrived for %s after %d reconciles; last read: %s.", ri.Key, empty, lastSeen)
-			_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActComment, in.Repo, in.PR, msg).Get(ctx, nil)
-			cancel()
+			cancel() // the caller escalates: it comments and parks the PR
 			return wf.RunResult{Key: ri.Key, Launched: true, Detail: msg}, temporal.NewApplicationError(msg, "ReviewStalled")
 		}
 		wait *= 2
