@@ -230,3 +230,28 @@ func TestRunIdentityMintedAndEnded(t *testing.T) {
 		t.Error("identity minted for a launch that failed")
 	}
 }
+
+// F26: a finished run's worktree must not keep the next run on the same branch from checking it out.
+func TestFreeBranchRemovesFinishedWorktree(t *testing.T) {
+	ctx := context.Background()
+	env := append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+	repo := t.TempDir()
+	for _, a := range [][]string{{"init", "-q", "-b", "main"}, {"commit", "-q", "--allow-empty", "-m", "x"}} {
+		if out, err := git(ctx, repo, env, a...); err != nil {
+			t.Fatal(out)
+		}
+	}
+	old := filepath.Join(t.TempDir(), "wt")
+	if out, err := git(ctx, repo, env, "worktree", "add", "-q", "-b", "agent/x", old, "main"); err != nil {
+		t.Fatal(out)
+	}
+	next := filepath.Join(t.TempDir(), "wt")
+	if _, err := git(ctx, repo, env, "branch", "-D", "agent/x"); err == nil {
+		t.Fatal("the branch should be held by the old worktree")
+	}
+	freeBranch(ctx, repo, env, "agent/x", next)
+	_, _ = git(ctx, repo, env, "branch", "-D", "agent/x")
+	if out, err := git(ctx, repo, env, "worktree", "add", "-q", "-b", "agent/x", next, "main"); err != nil {
+		t.Fatalf("next run cannot take the branch: %s", out)
+	}
+}

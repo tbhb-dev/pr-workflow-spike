@@ -285,6 +285,7 @@ func (l *Local) Launch(ctx context.Context, s Spec) (err error) {
 		return err
 	}
 	if m.Branch != "" {
+		freeBranch(ctx, repoDir, env, m.Branch, wt)
 		_, _ = git(ctx, repoDir, env, "branch", "-D", m.Branch) // a stale local branch from an earlier run of the same name
 		if out, err := git(ctx, repoDir, env, "worktree", "add", "--quiet", "-b", m.Branch, wt, base); err != nil {
 			return fmt.Errorf("%w: worktree for %s: %s", ErrRejected, base, out)
@@ -492,4 +493,24 @@ func (l *Local) Kill(_ context.Context, name string) error {
 		_ = syscall.Kill(-m.Pid, syscall.SIGTERM)
 	}
 	return nil
+}
+
+// freeBranch removes the worktrees of earlier runs that still hold branch, so the next run on that branch can
+// check it out (F26: a finished build run's worktree blocked the fix run for the same PR). keep is the new
+// run's own path. Only a finished run's worktree can be here: runs on one branch are serial.
+func freeBranch(ctx context.Context, repoDir string, env []string, branch, keep string) {
+	out, err := git(ctx, repoDir, env, "worktree", "list", "--porcelain")
+	if err != nil {
+		return
+	}
+	var path string
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			path = strings.TrimPrefix(line, "worktree ")
+		case line == "branch refs/heads/"+branch && path != "" && path != keep && path != repoDir:
+			_, _ = git(ctx, repoDir, env, "worktree", "remove", "--force", path)
+		}
+	}
+	_, _ = git(ctx, repoDir, env, "worktree", "prune")
 }
