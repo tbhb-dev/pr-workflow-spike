@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "slug",
+    srcs = ["slug.go"],
+    importpath = "github.com/tbhb-dev/pr-workflow-spike/factory/slug",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "slug_test",
+    size = "small",
+    srcs = ["slug_test.go"],
+    embed = [":slug"],
+)
