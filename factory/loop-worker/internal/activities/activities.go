@@ -251,7 +251,10 @@ func (a *A) SignalPR(ctx context.Context, ev wf.Event) (int, error) {
 	}
 	for _, n := range targets {
 		err := a.TC.SignalWorkflow(ctx, workflows.PRID(ev.Repo, n), "", wf.SigEvent, ev)
-		if err != nil && !strings.Contains(err.Error(), "not found") {
+		// NotFound covers both a missing workflow and one that already completed
+		// ("workflow execution already completed"): nothing to deliver, so no retry.
+		var nf *serviceerror.NotFound
+		if err != nil && !errors.As(err, &nf) {
 			return 0, err
 		}
 	}
