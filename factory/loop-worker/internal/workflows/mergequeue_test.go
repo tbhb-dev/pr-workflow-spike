@@ -67,6 +67,27 @@ func (m *mq) eject(d time.Duration, id string) {
 	}, d)
 }
 
+// GitHub can deliver dequeued before the failed run's workflow_run: the workflow waits for the run.
+func TestDequeuedBeforeRunIsClassified(t *testing.T) {
+	m := newMQ(t, []wf.JobClass{{Job: "test", Class: "network", Rerunnable: true}})
+	m.env.RegisterDelayedCallback(func() {
+		m.enqueued.Store(false)
+		m.env.SignalWorkflow(wf.SigEvent, wf.Event{DeliveryID: "d1", Event: "pull_request", Action: "dequeued", PR: 7, Reason: "failed checks"})
+	}, 100*time.Second)
+	m.env.RegisterDelayedCallback(func() {
+		m.env.SignalWorkflow(wf.SigEvent, wf.Event{DeliveryID: "d1-run", Event: "workflow_run", Action: "completed", PR: 7,
+			Branch: "gh-readonly-queue/main/pr-7-abc", Conclusion: "failure", RunID: 99})
+	}, 130*time.Second)
+	m.env.RegisterDelayedCallback(func() { m.merged.Store(true) }, 4*time.Minute)
+	m.env.ExecuteWorkflow(PR, prInput())
+	if err := m.env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if m.classes.Load() != 1 || len(m.runs) != 0 {
+		t.Fatalf("classified=%d runs=%v", m.classes.Load(), m.runs)
+	}
+}
+
 // A dequeued PR whose merge group failed is classified; it is not enqueued again straight away.
 func TestDequeuedFailedChecksIsClassified(t *testing.T) {
 	m := newMQ(t, []wf.JobClass{{Job: "test", Class: "test_assertion"}})

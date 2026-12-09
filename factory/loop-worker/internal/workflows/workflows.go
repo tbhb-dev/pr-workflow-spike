@@ -94,10 +94,17 @@ const (
 	maxRequeues    = 3 // merge-group failures handled before the PR goes to an operator
 )
 
-// ejectedForChecks reports whether a dequeued reason says the merge group's checks failed.
+// ejectedForChecks reports whether a dequeued reason says the merge group's checks failed. The exact value GitHub
+// sends has not been checked against a captured payload, so this accepts the enum spelling (CI_FAILURE) and the
+// prose ones ("failed checks", "failed status checks"); an unrecognised reason is ignored.
 func ejectedForChecks(reason string) bool {
-	return strings.Contains(strings.ToLower(strings.ReplaceAll(reason, "_", " ")), "failed checks")
+	r := strings.ToLower(strings.ReplaceAll(reason, "_", " "))
+	return r == "ci failure" || strings.Contains(r, "failed checks") || strings.Contains(r, "failed status checks")
 }
+
+// mergeGroupRunWait bounds how long a check-failure ejection waits for the merge group's failed workflow_run,
+// which can be delivered after the dequeued event.
+const mergeGroupRunWait = 2 * time.Minute
 
 const maxAgent = 20
 
@@ -179,6 +186,8 @@ func PR(ctx workflow.Context, in PRInput) error {
 	mq := workflow.GetVersion(ctx, "merge-queue-ejection", workflow.DefaultVersion, 1) >= 1
 	var ejected bool // a dequeued delivery has not been handled yet
 	var ejectReason string
+	// A queue ref names one PR (pr-N); with grouped merges, failures of the other PRs in the group are attributed
+	// to the PR in the ref, or missed.
 	var mergeGroupRun int64 // the last failed workflow run on a merge-group (queue) ref
 	observe := func(e wf.Event) {
 		if !mq {
@@ -187,6 +196,8 @@ func PR(ctx workflow.Context, in PRInput) error {
 		switch {
 		case e.Event == "pull_request" && e.Action == "dequeued":
 			ejected, ejectReason = true, e.Reason
+		case e.Event == "pull_request" && e.Action == "enqueued":
+			mergeGroupRun = 0 // a run seen before this enqueue belongs to an earlier merge group
 		case e.Event == "workflow_run" && e.RunID > 0 && strings.HasPrefix(e.Branch, "gh-readonly-queue/") &&
 			(e.Conclusion == "failure" || e.Conclusion == "timed_out"):
 			mergeGroupRun = e.RunID
@@ -361,6 +372,9 @@ func PR(ctx workflow.Context, in PRInput) error {
 						return err
 					}
 					continue
+				}
+				for waited := time.Duration(0); mergeGroupRun == 0 && waited < mergeGroupRunWait; waited += 10 * time.Second {
+					waitFor(10 * time.Second)
 				}
 				view.Requeues++
 				view.Stage = "classify"
