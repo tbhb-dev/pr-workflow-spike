@@ -51,6 +51,7 @@ func nonRetryable(kind, msg string) error {
 // ---------- GitHub reads and writes (queue loops-github) ----------
 
 func (a *A) ReadPR(ctx context.Context, repo string, n int) (wf.PRState, error) {
+	a.GH.Fresh()
 	p, err := a.GH.GetPR(ctx, repo, n)
 	if err != nil {
 		return wf.PRState{}, err
@@ -127,8 +128,12 @@ func (a *A) ReadIssue(ctx context.Context, repo string, n int) (struct{ Title, B
 	return out, err
 }
 
-// OpenPR opens the PR for an agent branch, or returns the one that is already open for it.
+// OpenPR makes the PR for an agent branch ready: it opens one, or takes over the one the host's wrapper
+// already opened as a rescue draft (new title and body, draft flag off). A branch that never reached origin is an error.
 func (a *A) OpenPR(ctx context.Context, repo, branch, title, body string) (int, error) {
+	if _, err := a.GH.GetBranchSHA(ctx, repo, branch); err != nil {
+		return 0, fmt.Errorf("branch %s is not on origin: %w", branch, err)
+	}
 	v, err := a.GH.REST(ctx, "GET", "/repos/"+repo+"/pulls?state=open&head="+strings.Split(repo, "/")[0]+":"+branch, nil)
 	if err != nil {
 		return 0, err
@@ -136,6 +141,15 @@ func (a *A) OpenPR(ctx context.Context, repo, branch, title, body string) (int, 
 	if l, _ := v.([]any); len(l) > 0 {
 		m, _ := l[0].(map[string]any)
 		n, _ := m["number"].(float64)
+		if _, err := a.GH.REST(ctx, "PATCH", fmt.Sprintf("/repos/%s/pulls/%d", repo, int(n)), map[string]any{"title": title, "body": body}); err != nil {
+			return 0, err
+		}
+		if d, _ := m["draft"].(bool); d {
+			id, _ := m["node_id"].(string)
+			if _, err := a.GH.GraphQL(ctx, `mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{number}}}`, map[string]any{"id": id}); err != nil {
+				return 0, err
+			}
+		}
 		return int(n), nil
 	}
 	v, err = a.GH.REST(ctx, "POST", "/repos/"+repo+"/pulls", map[string]any{"title": title, "head": branch, "base": "main", "body": body})
@@ -305,6 +319,9 @@ func (a *A) RunHarness(ctx context.Context, req wf.HarnessRequest) (wf.HarnessRe
 		switch req.Profile {
 		case wf.ProfileReview:
 			spec.Harness, spec.Model, spec.Effort, spec.Profile, spec.Ref = "codex", "gpt-5.6-sol", "medium", "review", req.Branch
+			if os.Getenv("SPIKE_REVIEW_HARNESS") == "claude" { // the other provider is out of quota: a different Claude model, still never the maker
+				spec.Harness, spec.Model = "claude", "claude-opus-5-5"
+			}
 		case wf.ProfileFix:
 			spec.Harness, spec.Model, spec.Effort, spec.Profile, spec.StartRef = "claude", "claude-sonnet-5-5", "medium", "build", "refs/heads/"+req.Branch
 		default:
@@ -360,7 +377,7 @@ func (a *A) RunHarness(ctx context.Context, req wf.HarnessRequest) (wf.HarnessRe
 func brief(r wf.HarnessRequest) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You work in the public repository %s, a throwaway design spike. Read docs/standards/README.md first.\n", r.Repo)
-	b.WriteString("Rules: add an SPDX header to every new source file; do not edit .github/, tools/, MODULE.bazel, .bazelrc, .bazelversion or mise.toml; keep the change small; run `bazel test //...` if it is available. Do not open or merge a pull request: the workflow does that.\n\n")
+	b.WriteString("Rules: add an SPDX header to every new source file; do not edit .github/, tools/, MODULE.bazel, .bazelrc, .bazelversion or mise.toml; keep the change small; never commit MODULE.bazel.lock or other build output; make every commit subject a Conventional Commit header of at most 64 characters, for example `feat(slug): add MakeN` (types: feat, fix, docs, test, chore, ci); run `bazel test //...` if it is available. Do not open or merge a pull request: the workflow does that.\n\n")
 	switch r.Profile {
 	case wf.ProfileReview:
 		fmt.Fprintf(&b, "Review pull request #%d (branch %s). You did not write it. Read the diff, check it does what its description says, builds, and has tests. ", r.PR, r.Branch)

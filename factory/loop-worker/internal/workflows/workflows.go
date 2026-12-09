@@ -461,23 +461,41 @@ func Build(ctx workflow.Context, in BuildInput) (wf.RunResult, error) {
 		return wf.RunResult{}, err
 	}
 	brief := fmt.Sprintf("Implement issue #%d: %s\n\n%s", in.Issue, issue.Title, issue.Body)
-	key := fmt.Sprintf("%s/issue-%d/build/%d", in.Repo, in.Issue, in.Attempt)
-	cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{WorkflowID: RunID(key), TaskQueue: "loops"})
+	// A build run may end without a clean publication (a push that timed out, or a push that the host's
+	// pre-push check turned into a rescue draft). What counts is whether the branch reached origin; if not,
+	// the next attempt is a new run with a new key.
 	var res wf.RunResult
-	err := workflow.ExecuteChildWorkflow(cctx, Run, RunWFInput{
-		Run: wf.RunInput{Key: key, Repo: in.Repo, Profile: wf.ProfileBuild, Brief: brief, Issue: in.Issue},
-		T:   in.T, Hosts: in.Hosts, Class: in.Class,
-	}).Get(ctx, &res)
-	if err != nil || !res.OK {
-		return res, err
+	var last error
+	for i := 0; i < maxBuildAttempts; i++ {
+		key := fmt.Sprintf("%s/issue-%d/build/%d", in.Repo, in.Issue, in.Attempt+i)
+		cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{WorkflowID: RunID(key), TaskQueue: "loops"})
+		res = wf.RunResult{}
+		if err := workflow.ExecuteChildWorkflow(cctx, Run, RunWFInput{
+			Run: wf.RunInput{Key: key, Repo: in.Repo, Profile: wf.ProfileBuild, Brief: brief, Issue: in.Issue},
+			T:   in.T, Hosts: in.Hosts, Class: in.Class,
+		}).Get(ctx, &res); err != nil {
+			last = err
+			continue
+		}
+		if res.Branch == "" {
+			last = temporal.NewApplicationError("the build run reported no branch: "+res.Detail, "run_failed")
+			continue
+		}
+		// The author opens the PR. The pull_request event then starts the PR workflow through the router.
+		setStage(ctx, "open_pr")
+		var n int
+		err := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActOpenPR, in.Repo, res.Branch, issue.Title, fmt.Sprintf("Closes #%d", in.Issue)).Get(ctx, &n)
+		if err != nil {
+			last = fmt.Errorf("attempt %d: %w (run: %s)", in.Attempt+i, err, res.Detail)
+			continue
+		}
+		res.Detail = fmt.Sprintf("%s; PR #%d", res.Detail, n)
+		return res, nil
 	}
-	// The author opens the PR. The pull_request event then starts the PR workflow through the router.
-	setStage(ctx, "open_pr")
-	var n int
-	err = workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActOpenPR, in.Repo, res.Branch, issue.Title, fmt.Sprintf("Closes #%d", in.Issue)).Get(ctx, &n)
-	res.Detail = fmt.Sprintf("%s; opened PR #%d", res.Detail, n)
-	return res, err
+	return res, last
 }
+
+const maxBuildAttempts = 3
 
 // Probe runs one probe step as its own run, for tests 1, 3, 4 and 5.
 func Probe(ctx workflow.Context, in RunWFInput) (wf.RunResult, error) {
