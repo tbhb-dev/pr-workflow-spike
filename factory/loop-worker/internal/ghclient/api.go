@@ -307,6 +307,63 @@ func (c *Client) RerunFailedJobs(ctx context.Context, repo string, runID int64) 
 	return err
 }
 
+// WorkflowRun is one workflow run of a commit.
+type WorkflowRun struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	HeadSHA    string `json:"head_sha"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	RunAttempt int    `json:"run_attempt"`
+}
+
+// ListRuns lists workflow runs; query is a URL query string such as "head_sha=abc" or "branch=main".
+func (c *Client) ListRuns(ctx context.Context, repo, query string) ([]WorkflowRun, error) {
+	rp, err := repoPath(repo)
+	if err != nil {
+		return nil, err
+	}
+	var out []WorkflowRun
+	err = paginateInto(ctx, c, rp+"/actions/runs?per_page=100&"+query, func(r WorkflowRun) error {
+		out = append(out, r)
+		return nil
+	})
+	return out, err
+}
+
+// RunAttemptJobs lists the jobs of one attempt of a workflow run.
+func (c *Client) RunAttemptJobs(ctx context.Context, repo string, runID int64, attempt int) ([]Job, error) {
+	rp, err := repoPath(repo)
+	if err != nil {
+		return nil, err
+	}
+	var out []Job
+	err = paginateInto(ctx, c, rp+"/actions/runs/"+strconv.FormatInt(runID, 10)+"/attempts/"+strconv.Itoa(attempt)+"/jobs?per_page=100", func(j Job) error {
+		out = append(out, j)
+		return nil
+	})
+	return out, err
+}
+
+// CommitParent is the first parent of a commit.
+func (c *Client) CommitParent(ctx context.Context, repo, sha string) (string, error) {
+	rp, err := repoPath(repo)
+	if err != nil {
+		return "", err
+	}
+	raw, _, err := c.get(ctx, rp+"/commits/"+url.PathEscape(sha), false)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Parents []struct{ SHA string } `json:"parents"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || len(out.Parents) == 0 {
+		return "", errors.New("ghclient: bad commit response")
+	}
+	return out.Parents[0].SHA, nil
+}
+
 // Job is one job of a workflow run. A job's ID is also its check run's ID.
 type Job struct {
 	ID         int64  `json:"id"`

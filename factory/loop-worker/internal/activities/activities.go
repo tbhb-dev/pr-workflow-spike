@@ -114,13 +114,6 @@ func closedIssue(body string) int {
 	return n
 }
 
-// ReadMain rolls up the check runs on a commit of main: none, pending, success or failure.
-func (a *A) ReadMain(ctx context.Context, repo, sha string) (string, error) {
-	a.GH.Fresh()
-	ch, err := a.GH.ChecksForSHA(ctx, repo, sha)
-	return ch.Conclusion, err
-}
-
 // CloseIssue closes an issue as completed. Closing a closed issue is a no-op, so a retry is safe.
 func (a *A) CloseIssue(ctx context.Context, repo string, n int) error {
 	_, err := a.GH.REST(ctx, "PATCH", fmt.Sprintf("/repos/%s/issues/%d", repo, n), map[string]any{"state": "closed", "state_reason": "completed"})

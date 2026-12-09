@@ -29,7 +29,7 @@ const (
 	ActOpenPR             = "OpenPR"
 	ActClassifyFailedJobs = "ClassifyFailedJobs"
 	ActCheckMergeable     = "CheckMergeable"
-	ActReadMain           = "ReadMain"
+	ActReadMainCI         = "ReadMainCI"
 	ActCloseIssue         = "CloseIssue"
 	// Intake and liveness.
 	ActEnsureAdmission = "EnsureAdmission"
@@ -264,6 +264,23 @@ type JobClass struct {
 	Rerunnable bool
 	Rule       string
 	Evidence   string
+}
+
+// MainJob is one failed job of main's CI at the merge commit, with the evidence the rerun and attribution
+// decisions need (activity ReadMainCI).
+type MainJob struct {
+	JobClass
+	RunID   int64
+	PrevRed bool // the same job was red on the commit before the merge
+	Flaky   bool // the job's own history on main shows it failing then passing on one commit
+}
+
+// MainState is main's CI at a merged PR's merge commit. CI is none, pending, success or failure.
+type MainState struct {
+	SHA  string
+	Prev string
+	CI   string
+	Jobs []MainJob // the failed jobs, when CI is failure
 }
 
 // MergeCheckRequest is CheckMergeable's input: the PR's head against the base branch a push just moved.
