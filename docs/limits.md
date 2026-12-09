@@ -13,8 +13,8 @@ job are each stopped after 5 minutes. The Bazel job is stopped after 20
 minutes. A job that runs past its limit is cancelled and counts as failed.
 
 Individual tests have their own timeouts too. Bazel allows a short test 60
-seconds, a moderate test 180 seconds, a long test 300 seconds and an eternal
-test 900 seconds.
+seconds, a moderate test 300 seconds, a long test 900 seconds and an eternal
+test 3600 seconds.
 
 ## Concurrency cap
 
