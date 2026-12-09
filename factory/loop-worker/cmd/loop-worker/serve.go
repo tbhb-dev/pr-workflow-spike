@@ -27,6 +27,7 @@ import (
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/launcher"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/lease"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/model"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/redeliver"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/router"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/runid"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/ui"
@@ -131,6 +132,7 @@ func serve(ctx context.Context, args []string) error {
 		}
 	}
 	var queues []string
+	var redeliverer *redeliver.Redeliverer
 	errc := make(chan error, 4)
 
 	if cfg.Worker || cfg.NATS {
@@ -182,6 +184,15 @@ func serve(ctx context.Context, args []string) error {
 		}
 	}
 	if cfg.Webhook {
+		// GitHub does not retry failed deliveries; the edge does, as the spike's own App.
+		if cfg.T.Redeliver > 0 {
+			gh, err := newGitHub(ctx, cfg)
+			if err != nil {
+				return err
+			}
+			redeliverer = &redeliver.Redeliverer{GH: gh, Log: log}
+			go redeliverer.Run(ctx, cfg.T.Redeliver)
+		}
 		secret, err := os.ReadFile(cfg.WebhookSecretFile)
 		if err != nil {
 			return fmt.Errorf("webhook secret: %w", err)
@@ -200,6 +211,10 @@ func serve(ctx context.Context, args []string) error {
 				m, c, p, r, n, err := bus.Summary()
 				return ui.StreamSummary{Messages: m, Consumers: c, AckPending: p, Redelivered: r, Consumer: n}, err
 			},
+		}
+		if redeliverer != nil {
+			d.Redeliveries = redeliverer.Records
+			d.RedeliveryCount = redeliverer.Count
 		}
 		go func() { errc <- ui.ListenLocal(ctx, cfg.UIAddr, ui.New(d)) }()
 	}
