@@ -28,17 +28,17 @@ var testT = config.Timeouts{
 type fakeGH struct {
 	read   func(n int) wf.PRState
 	n      int
-	main   func(n int) string // ReadMain's result by call count; nil means success
-	mains  int
+	main   func(n int) wf.MainState // main's CI after the merge; nil means green
+	mn     int
 	closed []int
 }
 
-func (f *fakeGH) ReadMain(context.Context, string, string) (string, error) {
-	f.mains++
+func (f *fakeGH) ReadMainCI(context.Context, string, int) (wf.MainState, error) {
+	f.mn++
 	if f.main == nil {
-		return "success", nil
+		return wf.MainState{SHA: "m1", CI: "success"}, nil
 	}
-	return f.main(f.mains), nil
+	return f.main(f.mn), nil
 }
 func (f *fakeGH) CloseIssue(_ context.Context, _ string, n int) error {
 	f.closed = append(f.closed, n)
@@ -62,7 +62,7 @@ func newEnv(t *testing.T, f *fakeGH) *testsuite.TestWorkflowEnvironment {
 	env.RegisterActivityWithOptions(f.ReadPR, activity.RegisterOptions{Name: wf.ActReadPR})
 	env.RegisterActivityWithOptions(f.Record, activity.RegisterOptions{Name: wf.ActRecordApply})
 	env.RegisterActivityWithOptions(f.Comment, activity.RegisterOptions{Name: wf.ActComment})
-	env.RegisterActivityWithOptions(f.ReadMain, activity.RegisterOptions{Name: wf.ActReadMain})
+	env.RegisterActivityWithOptions(f.ReadMainCI, activity.RegisterOptions{Name: wf.ActReadMainCI})
 	env.RegisterActivityWithOptions(f.CloseIssue, activity.RegisterOptions{Name: wf.ActCloseIssue})
 	env.RegisterActivityWithOptions(f.Merge, activity.RegisterOptions{Name: wf.ActMergePR})
 	return env
@@ -243,11 +243,11 @@ func mergedPR() wf.PRState {
 // After the merge the workflow waits for main's runs; green closes the issue and ends in done.
 func TestMainGreenIsDone(t *testing.T) {
 	f := &fakeGH{read: func(int) wf.PRState { return mergedPR() }}
-	f.main = func(n int) string {
+	f.main = func(n int) wf.MainState {
 		if n < 3 {
-			return "pending"
+			return wf.MainState{SHA: "m1", CI: "pending"}
 		}
-		return "success"
+		return wf.MainState{SHA: "m1", CI: "success"}
 	}
 	env := newEnv(t, f)
 	var pv PRView
@@ -269,7 +269,7 @@ func TestMainGreenIsDone(t *testing.T) {
 
 // No runs within the limit is main-unknown, never done, and the issue stays open.
 func TestMainTimeoutIsUnknown(t *testing.T) {
-	f := &fakeGH{read: func(int) wf.PRState { return mergedPR() }, main: func(int) string { return "none" }}
+	f := &fakeGH{read: func(int) wf.PRState { return mergedPR() }, main: func(int) wf.MainState { return wf.MainState{SHA: "m1", CI: "none"} }}
 	env := newEnv(t, f)
 	env.ExecuteWorkflow(PR, prInput())
 	if err := env.GetWorkflowError(); err != nil {
@@ -283,7 +283,7 @@ func TestMainTimeoutIsUnknown(t *testing.T) {
 
 // A red main is recorded as main-red and closes nothing.
 func TestMainRedIsNotDone(t *testing.T) {
-	f := &fakeGH{read: func(int) wf.PRState { return mergedPR() }, main: func(int) string { return "failure" }}
+	f := &fakeGH{read: func(int) wf.PRState { return mergedPR() }, main: func(int) wf.MainState { return redMain(mainJob("compile")) }}
 	env := newEnv(t, f)
 	env.ExecuteWorkflow(PR, prInput())
 	if v := view(t, env); v.Stage != "main-red" || len(f.closed) != 0 {
