@@ -27,24 +27,24 @@ import (
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/lease"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/model"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/router"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/runid"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/ui"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/webhook"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/workflows"
 )
 
+// identities is the run identity registry under the state folder; the launcher mints into it and the agent
+// API resolves from it, in separate processes.
+func identities(cfg *config.Config) *runid.Registry {
+	return &runid.Registry{Dir: filepath.Join(cfg.StateDir, "identities"), RunsDir: filepath.Join(cfg.StateDir, "runs")}
+}
+
 func newLauncher(cfg *config.Config, gh *ghclient.Client) (launcher.Launcher, error) {
 	if cfg.LocalRuns {
 		l := &launcher.Local{State: cfg.StateDir, Repo: cfg.Repo, TokenDir: cfg.ClaudeTokens, MimirURL: cfg.MimirURL,
-			Cap: cfg.RunCap, Timeout: cfg.RunTimeout, Service: cfg.ServiceURL, RunToken: agentapi.Token,
+			Cap: cfg.RunCap, Timeout: cfg.RunTimeout, Service: cfg.ServiceURL, Identities: identities(cfg),
 			GitToken: gh.Token, Gitleaks: cfg.GitleaksPath, RunPath: cfg.RunPath, ClaudeBin: cfg.ClaudeBin}
-		if cfg.AgentTokenKeyFile != "" {
-			k, err := os.ReadFile(cfg.AgentTokenKeyFile)
-			if err != nil {
-				return nil, fmt.Errorf("agent token key: %w", err)
-			}
-			l.TokenKey = []byte(strings.TrimSpace(string(k)))
-		}
 		return l, nil
 	}
 	if cfg.LauncherURL != "" {
@@ -182,11 +182,7 @@ func serve(ctx context.Context, args []string) error {
 		go func() { errc <- ui.ListenLocal(ctx, cfg.UIAddr, ui.New(d)) }()
 	}
 	if cfg.AgentAPI {
-		key, err := os.ReadFile(cfg.AgentTokenKeyFile)
-		if err != nil {
-			return fmt.Errorf("agent token key: %w", err)
-		}
-		h := agentapi.Handler([]byte(strings.TrimSpace(string(key))), temporalSignaler{tc}, bus)
+		h := agentapi.Handler(identities(cfg), temporalSignaler{tc}, bus)
 		go func() { errc <- ui.ListenLocal(ctx, cfg.AgentAPIAddr, h) }()
 	}
 	go reportStatus(ctx, cfg, bus, table, roles, queues)

@@ -47,7 +47,6 @@ type Config struct {
 	Repo                       string // owner/name
 	WebhookAddr, UIAddr        string
 	AgentAPIAddr               string // loopback only
-	AgentTokenKeyFile          string
 	WebhookSecretFile          string
 	AppID, InstallationID      string
 	AppKeyFile                 string // tests only; the service reads the key from AppOPRef
@@ -117,7 +116,6 @@ func Parse(args []string) (*Config, error) {
 	c.NATSURL = env("NATS_URL", "nats://127.0.0.1:4222")
 	c.StateDir = env("SPIKE_STATE_DIR", "")
 	c.Repo = env("SPIKE_REPO", "tbhb-dev/pr-workflow-spike")
-	c.AgentTokenKeyFile = os.Getenv("SPIKE_AGENT_TOKEN_KEY_FILE")
 	c.WebhookSecretFile = os.Getenv("SPIKE_WEBHOOK_SECRET_FILE")
 	c.AppID = os.Getenv("SPIKE_GITHUB_APP_ID")
 	c.InstallationID = os.Getenv("SPIKE_GITHUB_INSTALLATION_ID")
@@ -160,9 +158,6 @@ func Parse(args []string) (*Config, error) {
 	}
 	if !(c.Webhook || c.NATS || c.Worker || c.UI || c.AgentAPI) {
 		return nil, fmt.Errorf("turn at least one role on: --webhook --nats --worker --ui --agent-api")
-	}
-	if c.AgentAPI && c.AgentTokenKeyFile == "" {
-		return nil, fmt.Errorf("--agent-api needs SPIKE_AGENT_TOKEN_KEY_FILE")
 	}
 	return c, nil
 }

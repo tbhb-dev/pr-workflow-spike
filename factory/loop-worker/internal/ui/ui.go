@@ -103,7 +103,7 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 <h2>Children and activities</h2>
 <table><tr><th>Workflow / activity</th><th>Step</th><th>Status</th><th>Host</th><th>Attempts</th><th>Queue</th><th>Time</th><th>Detail</th></tr>
 {{range .Activities}}<tr><td>{{.Name}}</td><td></td><td>{{.State}}</td><td>{{.Host}}</td><td>{{.Attempt}}</td><td>{{.Queue}}</td><td>{{clock .At}}</td><td>{{.Detail}}</td></tr>{{end}}
-{{range .Children}}<tr class="{{if eq .Status "Completed"}}ok{{else if eq .Status "Running"}}{{else}}bad{{end}}"><td><b>{{.ID}}</b> <a class="muted" href="{{tui .ID .RunID}}">[temporal]</a></td><td>{{.Profile}}</td><td>{{.Status}}</td><td>{{.Host}}{{if .ClaimedBy}} ({{.ClaimedBy}}){{end}}{{if .HostLosses}}, {{.HostLosses}} host losses{{end}}</td><td>{{.Attempts}}</td><td></td><td>{{dur .Started .Closed}}</td><td>{{.Detail}}</td></tr>
+{{range .Children}}<tr class="{{if eq .Status "Completed"}}ok{{else if eq .Status "Running"}}{{else}}bad{{end}}"><td><b>{{.ID}}</b> <a class="muted" href="{{tui .ID .RunID}}">[temporal]</a>{{if .Run}}<br><span class="muted">run {{.Run}}</span>{{end}}</td><td>{{.Profile}}</td><td>{{.Status}}</td><td>{{.Host}}{{if .ClaimedBy}} ({{.ClaimedBy}}){{end}}{{if .HostLosses}}, {{.HostLosses}} host losses{{end}}</td><td>{{.Attempts}}</td><td></td><td>{{dur .Started .Closed}}</td><td>{{.Detail}}</td></tr>
 {{range .Activities}}<tr class="child"><td>{{.Name}}</td><td></td><td>{{.State}}</td><td>{{.Host}}</td><td>{{.Attempt}}</td><td>{{.Queue}}</td><td>{{clock .At}}</td><td>{{.Detail}}</td></tr>{{end}}
 {{end}}</table>
 <h2>Timeline</h2>

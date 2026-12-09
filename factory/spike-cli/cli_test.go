@@ -28,7 +28,7 @@ func (f *fakeDoer) Do(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: f.status, Body: io.NopCloser(strings.NewReader(f.reply))}, nil
 }
 
-var goodEnv = Env{URL: "http://127.0.0.1:8091/", Token: "tok", Key: "o/r/1/fix/1"}
+var goodEnv = Env{URL: "http://127.0.0.1:8091/", Token: "tok", ID: "spiffe://tbhb.dev/h/run/r1"}
 
 func TestRun(t *testing.T) {
 	tests := []struct {
@@ -78,7 +78,7 @@ func TestRun(t *testing.T) {
 				}
 				return
 			}
-			if fd.got.URL.Path != tc.wantPath || fd.got.Header.Get("Authorization") != "Bearer tok" || fd.got.Header.Get("X-Spike-Run-Key") != "o/r/1/fix/1" {
+			if fd.got.URL.Path != tc.wantPath || fd.got.Header.Get("Authorization") != "Bearer tok" || fd.got.Header.Get("X-Spike-Run-Id") != "spiffe://tbhb.dev/h/run/r1" {
 				t.Errorf("request %s %v", fd.got.URL, fd.got.Header)
 			}
 			if tc.wantBody != nil {

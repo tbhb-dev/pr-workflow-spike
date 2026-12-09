@@ -17,6 +17,9 @@ import (
 	historypb "go.temporal.io/api/history/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/converter"
+
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/workflows"
 )
 
 // Inspector reads one workflow execution: DescribeWorkflowExecution and the event history. Nothing
@@ -61,6 +64,7 @@ type ActivityView struct {
 // ChildView is a run (or build) child workflow of a PR workflow and its activities.
 type ChildView struct {
 	ID, RunID, Profile, Status, Host, ClaimedBy, Detail string
+	Run                                                 string // the agent run's id (its launch name), as in its identity
 	Started, Closed                                     time.Time
 	HostLosses                                          int
 	Attempts                                            int32 // the highest attempt of any of its activities
@@ -170,7 +174,12 @@ func walk(wfID string, evs []*historypb.HistoryEvent) parsed {
 				}
 			}
 		case enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED:
-			txt := "signal " + e.GetWorkflowExecutionSignaledEventAttributes().GetSignalName()
+			sa := e.GetWorkflowExecutionSignaledEventAttributes()
+			txt := "signal " + sa.GetSignalName()
+			if m := decodeMap(sa.GetInput()); sa.GetSignalName() == wf.SigAgent && m != nil {
+				// An agent report: say which run made it (the service sets these from the run's identity).
+				txt += " " + str(m, "kind") + " from run " + str(m, "run_id") + " (" + str(m, "step") + ")"
+			}
 			if n := len(p.Timeline); n > 0 && sigRun > 0 && strings.HasPrefix(p.Timeline[n-1].Text, txt) {
 				sigRun++
 				p.Timeline[n-1].Text = txt + " ×" + strconv.Itoa(sigRun)
@@ -337,6 +346,9 @@ func (v *Viz) PR(ctx context.Context, id string) (*PRDetail, error) {
 	}
 	for _, k := range p.Kids {
 		cv := ChildView{ID: k.ID, RunID: k.RunID, Status: k.Status, Started: k.Started, Closed: k.Closed, Detail: k.Err}
+		if key, ok := strings.CutPrefix(k.ID, "run/"); ok {
+			cv.Run = workflows.LaunchName(key)
+		}
 		if k.Result != nil {
 			cv.Host, cv.ClaimedBy = str(k.Result, "Host"), str(k.Result, "ClaimedBy")
 			if n, ok := k.Result["HostLosses"].(float64); ok {

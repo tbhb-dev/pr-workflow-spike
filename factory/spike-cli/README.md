@@ -24,14 +24,17 @@ failure (including usage), 4 missing credentials or a refused token.
 | Variable | Meaning |
 | --- | --- |
 | `SPIKE_SERVICE_URL` | Base URL of the agent API, for example `http://127.0.0.1:8091`. |
-| `SPIKE_RUN_TOKEN` | Bearer token for this run. |
-| `SPIKE_RUN_KEY` | The run key, `<owner>/<repo>/<pr>/<kind>/<n>`. Sent as `X-Spike-Run-Key`. |
+| `SPIKE_RUN_ID` | This run's identity, a SPIFFE ID `spiffe://tbhb.dev/<host>/run/<run-id>`. Sent as `X-Spike-Run-Id`. |
+| `SPIKE_RUN_TOKEN` | Bearer for this run; it proves the run holds that ID. |
+
+The launcher sets all three when it creates the run. The CLI never names a run key or step: the service
+resolves the caller's run from the ID and bearer.
 
 ## The service side (`factory/loop-worker`)
 
 `loop-worker serve --agent-api [--agent-api-addr 127.0.0.1:8091]` mounts `/agent/v1/*` on its own
 listener. It is never on the webhook port, and the listener refuses a non-loopback address.
-It needs `SPIKE_AGENT_TOKEN_KEY_FILE`.
+It reads the run identity registry under the spike state folder, written by the launcher.
 
 | Route | Signal kind sent |
 | --- | --- |
@@ -50,15 +53,14 @@ flow. Waking the workflow on `fix-pushed` or `verdict` is the obvious next step 
 `next` reads the existing `state` query and maps the stage to a sentence; no new query was added.
 The signal handler is behind `workflow.GetVersion`, so histories recorded before it replay.
 
-## Token scope
+## Run identity
 
-The token is `hex(HMAC-SHA256(key, run key))`, where `key` is the content of `SPIKE_AGENT_TOKEN_KEY_FILE`
-(surrounding whitespace trimmed). The service recomputes it from the run key in the request header and
-compares in constant time. A token therefore works for exactly one run key: it names the PR workflow the
-run may signal, and a token for run A is refused (401) for run B. The test
-`TestScopingAndRouting` in `internal/agentapi` proves this on every route.
-Tokens do not expire; they are good for as long as the key is. Rotating the key revokes all of them.
-Whoever launches a run mints its token with the key and hands it to the run with `SPIKE_RUN_KEY`.
+The principal on every call is the run, not a shared credential. The launcher mints, for each run, a SPIFFE
+ID bound to the run's workflow, step, PR and attempt, and a random 32-byte bearer (only its SHA-256 is kept).
+The service parses the ID, loads the run, checks the bearer, and authorizes by the run: a run reports only
+on its own step (`403 wrong-step` for another run's step or a kind its step does not report); an ended run is
+`403 run-ended`; an unknown ID or wrong bearer is `401`. The signal's run key, run id, step and attempt come
+from the registry, never from the caller. Not hardened: the bearer only maps a call to one run.
 
 ## Open question: no route from a remote run to the API
 
@@ -70,8 +72,8 @@ Options:
 
 1. **Launcher-side relay.** A small relay on the host that launched the run listens on that host's
    loopback and forwards `/agent/v1/*` to the service over the channel the launcher already uses to
-   reach the service. The run's `SPIKE_SERVICE_URL` points at the relay. Tokens pass through
-   unchanged, so scoping is still enforced by the service.
+   reach the service. The run's `SPIKE_SERVICE_URL` points at the relay. The ID and bearer pass through
+   unchanged, so authorization is still the service's.
 2. **A second tunnel path.** Expose `/agent/v1` through the tunnel beside `/github`. This is the
    least code, and the largest change to what the tunnel is trusted with: the API becomes reachable from
    the internet, and the only barrier is the per-run token. It also contradicts the rule that only

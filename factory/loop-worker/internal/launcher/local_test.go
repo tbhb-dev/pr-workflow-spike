@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/runid"
 )
 
 func sh(t *testing.T, dir string, args ...string) string {
@@ -148,4 +150,57 @@ func TestCapAccountsAndQuota(t *testing.T) {
 		t.Fatalf("cap: %v", err)
 	}
 	_ = l.Kill(context.Background(), "spike-s1")
+}
+
+// The launcher mints the run's identity: a SPIFFE ID bound to the run's workflow, step, PR and attempt, and a
+// bearer that only that run holds. The bearer works while the run lives and stops when it ends.
+func TestRunIdentityMintedAndEnded(t *testing.T) {
+	l, _ := fixture(t)
+	l.Service = "http://127.0.0.1:1"
+	l.Identities = &runid.Registry{Dir: filepath.Join(l.State, "identities"), RunsDir: filepath.Join(l.State, "runs")}
+	fake := filepath.Join(filepath.Dir(l.ClaudeBin), "claude-id")
+	_ = os.WriteFile(fake, []byte("#!/bin/bash\nenv | grep '^SPIKE_' > ../seen-env.tmp && mv ../seen-env.tmp ../seen-env\nsleep 2\n"), 0o755)
+	l.ClaudeBin = fake
+	key := "o/r/5/review/2-9"
+	if err := l.Launch(context.Background(), Spec{Name: "spike-id1", Host: "spikehost-a", Model: "m", Profile: "review", Ref: "main", RunKey: key}); err != nil {
+		t.Fatal(err)
+	}
+	var seen string
+	for i := 0; i < 50 && seen == ""; i++ {
+		if b, err := os.ReadFile(filepath.Join(l.State, "runs", "spike-id1", "seen-env")); err == nil {
+			seen = string(b)
+		} else {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	vars := map[string]string{}
+	for _, ln := range strings.Split(strings.TrimSpace(seen), "\n") {
+		k, v, _ := strings.Cut(ln, "=")
+		vars[k] = v
+	}
+	id := "spiffe://tbhb.dev/spikehost-a/run/spike-id1"
+	if vars["SPIKE_RUN_ID"] != id || vars["SPIKE_SERVICE_URL"] != l.Service || vars["SPIKE_RUN_TOKEN"] == "" || len(vars) != 3 {
+		t.Fatalf("run env: %v", vars)
+	}
+	rec, err := l.Identities.Resolve(id, vars["SPIKE_RUN_TOKEN"])
+	if err != nil || rec.RunKey != key || rec.Workflow != "pr/o/r/5" || rec.RunWorkflow != "run/"+key || rec.Step != "review" || rec.PR != 5 || rec.Attempt != 2 {
+		t.Fatalf("resolve while running: %+v %v", rec, err)
+	}
+	wait(t, l, "spike-id1")
+	if _, err := l.Identities.Resolve(id, vars["SPIKE_RUN_TOKEN"]); !errors.Is(err, runid.ErrEnded) {
+		t.Fatalf("after the run ended: %v", err)
+	}
+	for _, f := range []string{"meta.json", "prompt.md", "run.sh"} {
+		if b, _ := os.ReadFile(filepath.Join(l.State, "runs", "spike-id1", f)); strings.Contains(string(b), vars["SPIKE_RUN_TOKEN"]) {
+			t.Errorf("bearer written to %s", f)
+		}
+	}
+	// a key that names no step is refused before anything starts, and leaves no identity behind
+	err = l.Launch(context.Background(), Spec{Name: "spike-id2", Host: "spikehost-a", Model: "m", Profile: "review", Ref: "main", RunKey: "nonsense"})
+	if !errors.Is(err, ErrRejected) {
+		t.Fatalf("bad key: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(l.State, "identities", "spike-id2.json")); err == nil {
+		t.Error("identity minted for a launch that failed")
+	}
 }

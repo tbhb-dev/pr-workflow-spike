@@ -15,7 +15,7 @@ func main() {
 	env := Env{
 		URL:   os.Getenv("SPIKE_SERVICE_URL"),
 		Token: os.Getenv("SPIKE_RUN_TOKEN"),
-		Key:   os.Getenv("SPIKE_RUN_KEY"),
+		ID:    os.Getenv("SPIKE_RUN_ID"),
 	}
 	os.Exit(Run(os.Args[1:], env, &http.Client{Timeout: 30 * time.Second}, os.Stdout, os.Stderr))
 }

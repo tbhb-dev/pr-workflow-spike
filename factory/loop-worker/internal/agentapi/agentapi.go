@@ -1,28 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Tony Burns
 
-// Package agentapi is the read/write HTTP API that agent runs call (through the spike CLI). Every call is
-// authenticated by a per-run token, becomes a signal to the PR workflow the run belongs to, and is
+// Package agentapi is the read/write HTTP API that agent runs call (through the spike CLI). The principal on
+// every call is the run's identity (a SPIFFE ID, see package runid): the service resolves the call to its run
+// and authorizes by it. A call becomes a signal to the PR workflow the run belongs to, and is
 // published on NATS. It is mounted only by --agent-api, on its own loopback listener.
 package agentapi
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/runid"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
-	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/workflows"
 )
 
-// RunKeyHeader carries the run key; the token is valid for that key only.
-const RunKeyHeader = "X-Spike-Run-Key"
+// IdentityHeader carries the caller's SPIFFE ID. The bearer proves the caller holds it; with real SVIDs the
+// ID would come from the certificate and this header would go away.
+const IdentityHeader = "X-Spike-Run-Id"
 
 // Signaler is the Temporal surface the API needs.
 type Signaler interface {
@@ -36,30 +35,9 @@ type Publisher interface {
 	PublishAgent(kind string, data []byte) error
 }
 
-// Token is the bearer token for a run key: hex(HMAC-SHA256(key, runKey)).
-func Token(key []byte, runKey string) string {
-	m := hmac.New(sha256.New, key)
-	m.Write([]byte(runKey))
-	return hex.EncodeToString(m.Sum(nil))
-}
-
-// PRWorkflowID maps a run key to its PR workflow's ID. Run keys for PR runs are
-// "<owner>/<repo>/<pr>/<kind>/<n>" (see workflows.PR); build runs have no PR yet and map to nothing.
-func PRWorkflowID(runKey string) (string, error) {
-	p := strings.Split(runKey, "/")
-	if len(p) < 5 {
-		return "", fmt.Errorf("run key %q does not name a pull request", runKey)
-	}
-	n, err := strconv.Atoi(p[2])
-	if err != nil || n <= 0 {
-		return "", fmt.Errorf("run key %q does not name a pull request", runKey)
-	}
-	return workflows.PRID(p[0]+"/"+p[1], n), nil
-}
-
 // Handler serves /agent/v1/*.
-func Handler(key []byte, s Signaler, p Publisher) http.Handler {
-	h := &api{key: key, s: s, p: p}
+func Handler(reg *runid.Registry, s Signaler, p Publisher) http.Handler {
+	h := &api{reg: reg, s: s, p: p}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /agent/v1/progress", h.report("progress", nil))
 	mux.HandleFunc("POST /agent/v1/signal", h.report("", map[string]bool{"ready-for-review": true, "fix-pushed": true, "needs-human": true}))
@@ -69,7 +47,7 @@ func Handler(key []byte, s Signaler, p Publisher) http.Handler {
 }
 
 type api struct {
-	key []byte
+	reg *runid.Registry
 	s   Signaler
 	p   Publisher
 }
@@ -78,22 +56,38 @@ type body struct {
 	Kind    string `json:"kind"`
 	Note    string `json:"note"`
 	Message string `json:"message"`
+	// Run optionally names the run (ID, run id or run key) the report is about. The CLI never sends it: the
+	// service already knows the caller's run. A value that is not the caller's is refused.
+	Run string `json:"run"`
 }
 
-// auth returns the run key when the bearer token is the one for it.
-func (a *api) auth(w http.ResponseWriter, r *http.Request) (string, bool) {
-	runKey := r.Header.Get(RunKeyHeader)
-	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || runKey == "" || !hmac.Equal([]byte(got), []byte(Token(a.key, runKey))) {
-		fail(w, http.StatusUnauthorized, "unauthorized", "token is not valid for this run key")
-		return "", false
+// stepKinds is what a run may report in each step. A review run gives verdicts; the other steps push work.
+var stepKinds = map[string]map[string]bool{
+	"review":       {"progress": true, "needs-human": true, "approve": true, "request-changes": true},
+	"fix":          {"progress": true, "needs-human": true, "fix-pushed": true},
+	"fix-conflict": {"progress": true, "needs-human": true, "fix-pushed": true},
+	"base":         {"progress": true, "needs-human": true, "fix-pushed": true},
+	"build":        {"progress": true, "needs-human": true, "ready-for-review": true},
+}
+
+// auth resolves the call to its run. An unknown ID or wrong bearer is 401; a run that has ended is 403.
+func (a *api) auth(w http.ResponseWriter, r *http.Request) (runid.Record, bool) {
+	bearer, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	rec, err := a.reg.Resolve(r.Header.Get(IdentityHeader), bearer)
+	switch {
+	case errors.Is(err, runid.ErrEnded):
+		fail(w, http.StatusForbidden, "run-ended", "run "+rec.RunID+" has ended; a finished run can no longer report")
+		return rec, false
+	case err != nil:
+		fail(w, http.StatusUnauthorized, "unauthorized", "the run identity and bearer do not match a run")
+		return rec, false
 	}
-	return runKey, true
+	return rec, true
 }
 
 func (a *api) report(fixed string, kinds map[string]bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		runKey, ok := a.auth(w, r)
+		rec, ok := a.auth(w, r)
 		if !ok {
 			return
 		}
@@ -115,16 +109,24 @@ func (a *api) report(fixed string, kinds map[string]bool) http.HandlerFunc {
 		} else {
 			kind = b.Kind
 		}
+		if b.Run != "" && b.Run != rec.ID && b.Run != rec.RunID && b.Run != rec.RunKey {
+			fail(w, http.StatusForbidden, "wrong-step", "run "+rec.RunID+" may report only on its own step ("+rec.Step+"), not on "+strconv.Quote(b.Run))
+			return
+		}
+		if !stepKinds[rec.Step][kind] {
+			fail(w, http.StatusForbidden, "wrong-step", "a "+rec.Step+" run may not report "+strconv.Quote(kind))
+			return
+		}
 		if (kind == "approve" || kind == "request-changes") && note == "" {
 			fail(w, http.StatusBadRequest, "bad-request", "a verdict needs a note")
 			return
 		}
-		id, err := PRWorkflowID(runKey)
-		if err != nil {
-			fail(w, http.StatusUnprocessableEntity, "no-pr", err.Error())
+		id := rec.Workflow
+		if id == "" {
+			fail(w, http.StatusUnprocessableEntity, "no-pr", "run "+rec.RunID+" has no pull request workflow to report to")
 			return
 		}
-		sig := wf.AgentSignal{Run: runKey, Kind: kind, Note: note}
+		sig := wf.AgentSignal{Run: rec.RunKey, Kind: kind, Note: note, RunID: rec.RunID, Identity: rec.ID, Step: rec.Step, Attempt: rec.Attempt}
 		if err := a.s.Signal(r.Context(), id, wf.SigAgent, sig); err != nil {
 			fail(w, http.StatusBadGateway, "signal-failed", err.Error())
 			return
@@ -160,13 +162,13 @@ var steps = map[string]string{
 }
 
 func (a *api) next(w http.ResponseWriter, r *http.Request) {
-	runKey, ok := a.auth(w, r)
+	rec, ok := a.auth(w, r)
 	if !ok {
 		return
 	}
-	id, err := PRWorkflowID(runKey)
-	if err != nil {
-		fail(w, http.StatusUnprocessableEntity, "no-pr", err.Error())
+	id, runKey := rec.Workflow, rec.RunKey
+	if id == "" {
+		fail(w, http.StatusUnprocessableEntity, "no-pr", "run "+rec.RunID+" has no pull request workflow")
 		return
 	}
 	var v view

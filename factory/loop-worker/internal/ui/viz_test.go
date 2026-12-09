@@ -18,6 +18,8 @@ import (
 	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/workflows"
 )
 
 // fakeInspector serves invented histories; the host names are logical ones.
@@ -79,8 +81,13 @@ func fixture() *fakeInspector {
 	sched.Attributes = &historypb.HistoryEvent_ActivityTaskScheduledEventAttributes{
 		ActivityTaskScheduledEventAttributes: &historypb.ActivityTaskScheduledEventAttributes{
 			ActivityType: &commonpb.ActivityType{Name: "RunHarness"}, TaskQueue: &taskqueuepb.TaskQueue{Name: "runs-hostx"}}}
+	// an agent report as the service signals it: the run's identity fields are set by the service
+	rep, _ := dc.ToPayloads(map[string]any{"run": "o/r/7/fix/1-abc", "kind": "fix-pushed", "run_id": "spike-abc123", "step": "fix", "attempt": 1})
+	sig := ev(7, 15, enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED)
+	sig.Attributes = &historypb.HistoryEvent_WorkflowExecutionSignaledEventAttributes{
+		WorkflowExecutionSignaledEventAttributes: &historypb.WorkflowExecutionSignaledEventAttributes{SignalName: "agent", Input: rep}}
 	return &fakeInspector{hist: map[string][]*historypb.HistoryEvent{
-		"pr/o/r/7":            {ev(1, 9, enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED), up(3, 11, "ci"), up(4, 12, "ci"), up(4, 12, "fix"), init, started},
+		"pr/o/r/7":            {ev(1, 9, enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED), up(3, 11, "ci"), up(4, 12, "ci"), up(4, 12, "fix"), init, started, sig},
 		"run/o/r/7/fix/1-abc": {ev(1, 14, enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED), sched},
 	}}
 }
@@ -99,6 +106,8 @@ func TestWorkflowPage(t *testing.T) {
 		`class="node visited current"`, // the fix node: visited and current
 		"stage → fix",
 		"run/o/r/7/fix/1-abc",
+		"signal agent fix-pushed from run spike-abc123 (fix)", // which run reported
+		"run " + workflows.LaunchName("o/r/7/fix/1-abc"),      // the child row names its run
 		"hostx",      // host from the runs- queue name
 		"<td>4</td>", // the pending activity's live attempt count
 		"/namespaces/default/workflows/pr%2Fo%2Fr%2F7/run-pr%2Fo%2Fr%2F7/history", // link to the Temporal UI

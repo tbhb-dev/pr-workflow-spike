@@ -21,7 +21,7 @@ const (
 )
 
 // Env is the process environment the commands read, injected so tests need no real one.
-type Env struct{ URL, Token, Key string }
+type Env struct{ URL, Token, ID string }
 
 // Doer is the HTTP client surface.
 type Doer interface {
@@ -59,7 +59,7 @@ const usage = `usage: spike <command>
   spike verdict approve|request-changes --note TEXT
   spike next
 
-environment: SPIKE_SERVICE_URL, SPIKE_RUN_TOKEN, SPIKE_RUN_KEY`
+environment: SPIKE_SERVICE_URL, SPIKE_RUN_ID, SPIKE_RUN_TOKEN`
 
 // Run executes one invocation and returns the exit status. It is the only place that writes output.
 func Run(args []string, env Env, hc Doer, stdout, stderr io.Writer) int {
@@ -86,8 +86,8 @@ func run(args []string, env Env, hc Doer) (string, error) {
 		return "", err
 	}
 	// Credentials are read after parsing so that usage errors do not depend on the environment.
-	if env.URL == "" || env.Token == "" || env.Key == "" {
-		return "", fail("missing-credentials", exitAuth, "SPIKE_SERVICE_URL, SPIKE_RUN_TOKEN and SPIKE_RUN_KEY must all be set")
+	if env.URL == "" || env.Token == "" || env.ID == "" {
+		return "", fail("missing-credentials", exitAuth, "SPIKE_SERVICE_URL, SPIKE_RUN_ID and SPIKE_RUN_TOKEN must all be set")
 	}
 	return send(req, env, hc)
 }
@@ -156,7 +156,7 @@ func send(r request, env Env, hc Doer) (string, error) {
 		return "", fail("bad-url", exitFail, "SPIKE_SERVICE_URL: %v", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+env.Token)
-	req.Header.Set("X-Spike-Run-Key", env.Key)
+	req.Header.Set("X-Spike-Run-Id", env.ID)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

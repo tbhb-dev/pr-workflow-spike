@@ -19,6 +19,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/runid"
 )
 
 // Accounts in preference order (the spike's own order, set by tbhb on 2026-12-09): the account with the
@@ -29,21 +31,20 @@ var Accounts = []string{"admin", "secondary", "primary"}
 // the spike state folder, with a hard timeout. It calls no other tool: git, claude and (for the meter) HTTP.
 // Every run is a directory <State>/runs/<name>/ with meta.json, prompt.md, log, exit and final.json.
 type Local struct {
-	State     string // the spike state folder
-	Repo      string // owner/name, public
-	TokenDir  string // holds oauth-token.<account>
-	MimirURL  string // Prometheus-compatible query endpoint base; empty means the meter is unreadable
-	Cap       int    // concurrent runs
-	Timeout   time.Duration
-	Service   string // SPIKE_SERVICE_URL handed to runs
-	TokenKey  []byte // HMAC key for per-run agent tokens (agentapi.Token)
-	RunToken  func(key []byte, runKey string) string
-	GitToken  func(ctx context.Context) (string, error) // installation token; never reaches a run
-	Gitleaks  string
-	RunPath   string // PATH for runs: no home bin dir, so no other tools
-	ClaudeBin string // absolute path of claude; default "claude" on RunPath
-	RemoteURL string // clone URL; default https://github.com/<Repo>.git (tests: a local bare repo)
-	Now       func() time.Time
+	State      string // the spike state folder
+	Repo       string // owner/name, public
+	TokenDir   string // holds oauth-token.<account>
+	MimirURL   string // Prometheus-compatible query endpoint base; empty means the meter is unreadable
+	Cap        int    // concurrent runs
+	Timeout    time.Duration
+	Service    string                                    // SPIKE_SERVICE_URL handed to runs
+	Identities *runid.Registry                           // mints each run's identity; nil means runs get no agent API credential
+	GitToken   func(ctx context.Context) (string, error) // installation token; never reaches a run
+	Gitleaks   string
+	RunPath    string // PATH for runs: no home bin dir, so no other tools
+	ClaudeBin  string // absolute path of claude; default "claude" on RunPath
+	RemoteURL  string // clone URL; default https://github.com/<Repo>.git (tests: a local bare repo)
+	Now        func() time.Time
 	// Meter overrides the Mimir read (tests).
 	Meter func(account, window string) float64
 }
@@ -226,6 +227,12 @@ func (l *Local) mirror(ctx context.Context, env []string) (string, error) {
 // Launch starts the run, once per name. A refusal (cap, no account) is ErrRefused; anything else a run
 // could not start with is a plain error the caller must treat as final.
 func (l *Local) Launch(ctx context.Context, s Spec) (err error) {
+	var mintedRun string
+	defer func() {
+		if err != nil && mintedRun != "" {
+			_ = l.Identities.End(mintedRun) // no process holds the bearer
+		}
+	}()
 	unlock, err := l.lock(".lock")
 	if err != nil {
 		return err
@@ -233,6 +240,11 @@ func (l *Local) Launch(ctx context.Context, s Spec) (err error) {
 	defer unlock()
 	if _, ok := l.readMeta(s.Name); ok {
 		return nil // already launched: attach
+	}
+	if s.RunKey != "" && l.Identities != nil { // refuse before a worktree exists
+		if _, err := runid.BindingFor(s.RunKey); err != nil {
+			return fmt.Errorf("%w: %v", ErrRejected, err)
+		}
 	}
 	cap := l.Cap
 	if cap <= 0 {
@@ -310,8 +322,23 @@ echo $? > %q.tmp && mv %q.tmp %q
 		"GIT_AUTHOR_NAME=spike-bot", "GIT_AUTHOR_EMAIL=spike-bot@users.noreply.github.com",
 		"GIT_COMMITTER_NAME=spike-bot", "GIT_COMMITTER_EMAIL=spike-bot@users.noreply.github.com",
 	}
-	if s.RunKey != "" && l.Service != "" && l.RunToken != nil {
-		runEnv = append(runEnv, "SPIKE_SERVICE_URL="+l.Service, "SPIKE_RUN_KEY="+s.RunKey, "SPIKE_RUN_TOKEN="+l.RunToken(l.TokenKey, s.RunKey))
+	if s.RunKey != "" && l.Service != "" && l.Identities != nil {
+		// The run's identity: a SPIFFE ID bound to its workflow, step, PR and attempt, and a bearer that
+		// stands in for its SVID. Runs end it (exit file); a failed launch ends it here.
+		bind, err := runid.BindingFor(s.RunKey)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrRejected, err)
+		}
+		host := s.Host
+		if _, err := runid.Format(host, s.Name); err != nil {
+			host = "local"
+		}
+		rec, bearer, err := l.Identities.Mint(host, s.Name, s.RunKey, bind)
+		if err != nil {
+			return fmt.Errorf("mint run identity: %w", err)
+		}
+		mintedRun = s.Name
+		runEnv = append(runEnv, "SPIKE_SERVICE_URL="+l.Service, "SPIKE_RUN_ID="+rec.ID, "SPIKE_RUN_TOKEN="+bearer)
 	}
 	cmd := exec.Command("/bin/bash", sp)
 	cmd.Dir, cmd.Env = wt, runEnv
@@ -357,6 +384,9 @@ func (l *Local) Status(ctx context.Context, name string) (Status, error) {
 		f = l.finish(ctx, m, strings.TrimSpace(string(exit)))
 		b, _ := json.Marshal(f)
 		_ = os.WriteFile(filepath.Join(rd, "final.json"), b, 0o644)
+	}
+	if l.Identities != nil {
+		_ = l.Identities.End(name) // the exit file already refuses the bearer; this makes it explicit
 	}
 	st.Phase, st.ExitCode, st.Quota, st.Pushed = "ended", f.ExitCode, f.Quota, f.Pushed
 	st.Raw = fmt.Sprintf("phase=ended exit_code=%s account=claude-%s pushed=%v rescued=%v dropped=%q note=%q", f.ExitCode, m.Account, f.Pushed, f.Rescued, f.Dropped, f.Note)

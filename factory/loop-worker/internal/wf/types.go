@@ -194,4 +194,9 @@ type AgentSignal struct {
 	Run  string `json:"run"`  // the run key the report came from
 	Kind string `json:"kind"` // progress, ready-for-review, fix-pushed, needs-human, approve, request-changes
 	Note string `json:"note,omitempty"`
+	// The caller's identity, set by the service from the authenticated run, never by the caller.
+	RunID    string `json:"run_id,omitempty"`   // the run's launch name
+	Identity string `json:"identity,omitempty"` // its SPIFFE ID
+	Step     string `json:"step,omitempty"`     // the step the run belongs to (fix, review, ...)
+	Attempt  int    `json:"attempt,omitempty"`
 }
