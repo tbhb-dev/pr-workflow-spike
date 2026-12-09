@@ -25,6 +25,9 @@ type StreamSummary struct {
 }
 
 // Deps is everything the UI reads. All of it is read-only.
+// BuildID is the worker-versioning build id this process runs, shown on every page (set by serve).
+var BuildID string
+
 type Deps struct {
 	Visibility Visibility
 	Deliveries func(n int) []model.Delivery
@@ -73,11 +76,17 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 		}
 		return t.UTC().Format("15:04:05Z")
 	},
+	"build": func() string {
+		if BuildID == "" {
+			return "unversioned"
+		}
+		return BuildID
+	},
 	"f2": func(f float64) string { return fmt.Sprintf("%.2f", f) },
 }).Parse(`
 {{define "head"}}<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="5">
 <title>{{.Title}}</title><link rel="stylesheet" href="/style.css"></head><body>
-<nav><a href="/">Workflows</a><a href="/deliveries">Deliveries</a><a href="/events">Events</a><a href="/workers">Workers</a></nav>
+<nav><a href="/">Workflows</a><a href="/deliveries">Deliveries</a><a href="/events">Events</a><a href="/workers">Workers</a> <span class="muted">build {{build}}</span></nav>
 <h1>{{.Title}}</h1>{{if .Err}}<p class="bad">{{.Err}}</p>{{end}}{{end}}
 {{define "foot"}}</body></html>{{end}}
 

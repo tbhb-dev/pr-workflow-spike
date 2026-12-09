@@ -16,6 +16,7 @@ import (
 
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/activities"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/agentapi"
@@ -190,6 +191,7 @@ func serve(ctx context.Context, args []string) error {
 		go func() { <-ctx.Done(); _ = srv.Close() }()
 	}
 	if cfg.UI {
+		ui.BuildID = cfg.BuildID
 		d := ui.Deps{
 			Visibility: ui.NewTemporalVisibility(tc, cfg.Namespace),
 			Deliveries: bus.Deliveries, Events: bus.EventRecords,
@@ -233,18 +235,34 @@ func reportStatus(ctx context.Context, cfg *config.Config, bus *events.Bus, t *l
 	}
 }
 
+// workerOpts turns on worker deployment versioning when the process has a build id: workflows in flight stay
+// pinned to the build they started on, new ones start on the deployment's current version. Without a build id
+// the worker is unversioned (a drainer for workflows that started before versioning).
+func workerOpts(cfg *config.Config, o worker.Options) worker.Options {
+	if cfg.BuildID != "" {
+		o.DeploymentOptions = worker.DeploymentOptions{
+			UseVersioning:             true,
+			Version:                   worker.WorkerDeploymentVersion{DeploymentName: cfg.Deployment, BuildID: cfg.BuildID},
+			DefaultVersioningBehavior: workflow.VersioningBehaviorPinned,
+		}
+	}
+	return o
+}
+
 func startWorkers(cfg *config.Config, tc client.Client, a *activities.A, table *lease.Table) ([]worker.Worker, error) {
 	q := cfg.Queues()
 	var ws []worker.Worker
 
-	w := worker.New(tc, q.Loops, worker.Options{})
+	w := worker.New(tc, q.Loops, workerOpts(cfg, worker.Options{}))
 	w.RegisterWorkflow(workflows.PR)
 	w.RegisterWorkflow(workflows.Run)
 	w.RegisterWorkflow(workflows.Build)
 	w.RegisterWorkflow(workflows.Probe)
-	w.RegisterWorkflow(workflows.Cap)
+	// Singletons never finish, so pinning them to a build would strand them on it: they move to the current build
+	// at their next task (replay-safe changes only; see "Changing workflow code").
+	w.RegisterWorkflowWithOptions(workflows.Cap, workflow.RegisterOptions{VersioningBehavior: workflow.VersioningBehaviorAutoUpgrade})
 	w.RegisterWorkflow(workflows.Intake)
-	w.RegisterWorkflow(workflows.Admission)
+	w.RegisterWorkflowWithOptions(workflows.Admission, workflow.RegisterOptions{VersioningBehavior: workflow.VersioningBehaviorAutoUpgrade})
 	w.RegisterWorkflow(workflows.WrongHost)
 	for n, f := range map[string]any{wf.ActPlaceRun: a.PlaceRun, "ReserveCap": a.ReserveCap, "ReleaseCap": a.ReleaseCap,
 		wf.ActEnsureAdmission: a.EnsureAdmission, wf.ActAlive: a.AliveWorkflows} {
@@ -252,8 +270,8 @@ func startWorkers(cfg *config.Config, tc client.Client, a *activities.A, table *
 	}
 	ws = append(ws, w)
 
-	w = worker.New(tc, q.Github, worker.Options{})
-	w.RegisterWorkflow(workflows.Router)
+	w = worker.New(tc, q.Github, workerOpts(cfg, worker.Options{}))
+	w.RegisterWorkflowWithOptions(workflows.Router, workflow.RegisterOptions{VersioningBehavior: workflow.VersioningBehaviorAutoUpgrade})
 	for n, f := range map[string]any{wf.ActReadPR: a.ReadPR, wf.ActReadIssue: a.ReadIssue, wf.ActOpenPR: a.OpenPR, wf.ActMergePR: a.MergePR,
 		wf.ActComment: a.Comment, wf.ActPostReview: a.PostReview, wf.ActRecordApply: a.RecordApplied, wf.ActSignalPR: a.SignalPR} {
 		w.RegisterActivityWithOptions(f, activityName(n))
@@ -273,12 +291,12 @@ func startWorkers(cfg *config.Config, tc client.Client, a *activities.A, table *
 		if err != nil {
 			return nil, err
 		}
-		w = worker.New(tc, name, worker.Options{Tuner: tuner})
+		w = worker.New(tc, name, workerOpts(cfg, worker.Options{Tuner: tuner}))
 		w.RegisterActivityWithOptions(a.ClaimHost, activityName(wf.ActClaimHost))
 		ws = append(ws, w)
 	}
 
-	w = worker.New(tc, q.Runs, worker.Options{})
+	w = worker.New(tc, q.Runs, workerOpts(cfg, worker.Options{}))
 	for n, f := range map[string]any{wf.ActRunHarness: a.RunHarness, wf.ActRunStep: a.RunStep, wf.ActRelease: a.ReleaseHost} {
 		w.RegisterActivityWithOptions(f, activityName(n))
 	}
