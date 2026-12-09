@@ -756,8 +756,10 @@ func runReview(ctx workflow.Context, in PRInput, ri wf.RunInput, verdicts workfl
 			if *rb.applied, dup = remember(*rb.applied, wf.DedupeKey("review", strconv.FormatInt(rr.ReviewID, 10), rb.head)); !dup {
 				verdict, vnote = rr.Verdict, rr.Note // as if the signal had arrived
 				rb.verdicts[ri.Key] = verdict
+				continue
 			}
-			continue // a dup means the signal is already in the channel
+			// A review already applied (an earlier run's at this head) is not this run's verdict: count it as empty.
+			rr.Seen = "already applied: " + rr.Seen
 		}
 		if rerr != nil {
 			rr.Seen = "reconcile failed: " + rerr.Error()
