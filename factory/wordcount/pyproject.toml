@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+[project]
+name = "wordcount"
+version = "0.1.0"
+description = "Spike package: count words."
+requires-python = ">=3.13"
