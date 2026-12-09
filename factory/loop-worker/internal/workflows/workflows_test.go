@@ -13,6 +13,7 @@ import (
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/config"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
@@ -81,7 +82,7 @@ func TestVerdictEndsReview(t *testing.T) {
 	}
 	env := newEnv(t, f)
 	reviews := 0
-	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(func(_ any, in RunWFInput) (wf.RunResult, error) {
+	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(func(_ workflow.Context, in RunWFInput) (wf.RunResult, error) {
 		if in.Run.Profile == wf.ProfileReview {
 			reviews++
 		}
@@ -218,6 +219,64 @@ func TestRunLaunchRefused(t *testing.T) {
 	}
 }
 
+func blockedPR(n int) wf.PRState {
+	st := green("h1")
+	st.BlockedAtHead = true
+	if n >= 3 {
+		st.Merged, st.Open = true, false
+	}
+	return st
+}
+
+// The changes-requested fix run gets the review text in its brief.
+func TestChangesRequestedBriefHasReview(t *testing.T) {
+	f := &fakeGH{read: blockedPR}
+	env := newEnv(t, f)
+	env.RegisterActivityWithOptions(func(context.Context, string, int, string) (string, error) {
+		return "rename Foo to Bar", nil
+	}, activity.RegisterOptions{Name: wf.ActReadReview})
+	var brief string
+	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(func(_ workflow.Context, in RunWFInput) (wf.RunResult, error) {
+		if in.Run.Profile == wf.ProfileFix {
+			brief = in.Run.Brief
+		}
+		return wf.RunResult{Launched: true, OK: true}, nil
+	})
+	env.ExecuteWorkflow(PR, prInput())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(brief, "rename Foo to Bar") {
+		t.Fatalf("brief: %q", brief)
+	}
+}
+
+// A review that cannot be read escalates instead of launching an empty fix.
+func TestUnreadableReviewLaunchesNoFix(t *testing.T) {
+	for name, fn := range map[string]func(context.Context, string, int, string) (string, error){
+		"empty": func(context.Context, string, int, string) (string, error) { return "", nil },
+		"error": func(context.Context, string, int, string) (string, error) {
+			return "", temporal.NewNonRetryableApplicationError("boom", "x", nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeGH{read: blockedPR}
+			env := newEnv(t, f)
+			env.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: wf.ActReadReview})
+			fixes := 0
+			env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(func(_ any, in RunWFInput) (wf.RunResult, error) {
+				fixes++
+				return wf.RunResult{Launched: true, OK: true}, nil
+			})
+			env.ExecuteWorkflow(PR, prInput())
+			err := env.GetWorkflowError()
+			if err == nil || !strings.Contains(err.Error(), "ReviewUnreadable") || fixes != 0 {
+				t.Fatalf("err=%v fixes=%d", err, fixes)
+			}
+		})
+	}
+}
+
 // A push to the PR's base runs the local mergeability check and shows its answer; a push to another branch does not.
 func TestPushToBaseChecksMergeability(t *testing.T) {
 	for _, c := range []struct {
@@ -254,5 +313,39 @@ func TestPushToBaseChecksMergeability(t *testing.T) {
 				t.Fatalf("view merge = %+v", pv.Merge)
 			}
 		})
+	}
+}
+
+// The model reviewer's BLOCK is posted as a comment, so GitHub holds no CHANGES_REQUESTED body; the fix brief
+// carries the review run's own note instead.
+func TestVerdictNoteIsTheFixBrief(t *testing.T) {
+	f := &fakeGH{read: func(n int) wf.PRState {
+		st := green("h1")
+		if n >= 5 {
+			st.Merged, st.Open = true, false
+		}
+		return st
+	}}
+	env := newEnv(t, f)
+	env.RegisterActivityWithOptions(func(context.Context, string, int, string) (string, error) { return "", nil },
+		activity.RegisterOptions{Name: wf.ActReadReview})
+	env.RegisterActivityWithOptions(func(context.Context, string, int, string, string, string) error { return nil },
+		activity.RegisterOptions{Name: wf.ActPostReview})
+	var brief string
+	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(func(_ workflow.Context, in RunWFInput) (wf.RunResult, error) {
+		if in.Run.Profile == wf.ProfileFix {
+			brief = in.Run.Brief
+		}
+		return wf.RunResult{Launched: true, OK: true}, nil
+	}).After(30 * time.Minute)
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(wf.SigAgent, wf.AgentSignal{Run: view(t, env).Active, Kind: wf.VerdictRequestChanges, Note: "rename Foo to Bar"})
+	}, 2*time.Minute)
+	env.ExecuteWorkflow(PR, prInput())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(brief, "rename Foo to Bar") {
+		t.Fatalf("brief: %q", brief)
 	}
 }
