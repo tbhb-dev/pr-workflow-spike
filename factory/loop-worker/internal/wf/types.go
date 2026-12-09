@@ -65,6 +65,11 @@ type Event struct {
 	Branch     string `json:"branch"`
 	Issue      int    `json:"issue"`
 	Label      string `json:"label,omitempty"` // issues: the label a labeled or unlabeled delivery is about
+	// Reason is why a PR was dequeued (pull_request) or a merge group destroyed. Conclusion and RunID describe a
+	// check or workflow run; for a merge group's, Branch is the queue ref.
+	Reason     string `json:"reason,omitempty"`
+	Conclusion string `json:"conclusion,omitempty"`
+	RunID      int64  `json:"run_id,omitempty"`
 }
 
 // PRState is what ReadPR returns.
