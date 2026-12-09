@@ -18,6 +18,7 @@ import (
 	"go.temporal.io/sdk/worker"
 
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/activities"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/agentapi"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/config"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/events"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/ghclient"
@@ -78,7 +79,7 @@ func serve(ctx context.Context, args []string) error {
 		log.Info("reaped leases", "keys", freed)
 	}
 	var roles []string
-	for r, on := range map[string]bool{"webhook": cfg.Webhook, "nats": cfg.NATS, "worker": cfg.Worker, "ui": cfg.UI} {
+	for r, on := range map[string]bool{"webhook": cfg.Webhook, "nats": cfg.NATS, "worker": cfg.Worker, "ui": cfg.UI, "agent-api": cfg.AgentAPI} {
 		if on {
 			roles = append(roles, r)
 		}
@@ -137,6 +138,14 @@ func serve(ctx context.Context, args []string) error {
 			},
 		}
 		go func() { errc <- ui.ListenLocal(ctx, cfg.UIAddr, ui.New(d)) }()
+	}
+	if cfg.AgentAPI {
+		key, err := os.ReadFile(cfg.AgentTokenKeyFile)
+		if err != nil {
+			return fmt.Errorf("agent token key: %w", err)
+		}
+		h := agentapi.Handler([]byte(strings.TrimSpace(string(key))), temporalSignaler{tc}, bus)
+		go func() { errc <- ui.ListenLocal(ctx, cfg.AgentAPIAddr, h) }()
 	}
 	go reportStatus(ctx, cfg, bus, table, roles, queues)
 	log.Info("serving", "roles", roles, "queues", queues, "host", cfg.Host)
@@ -214,4 +223,19 @@ func startWorkers(cfg *config.Config, tc client.Client, a *activities.A, table *
 	}
 	ws = append(ws, w)
 	return ws, nil
+}
+
+// temporalSignaler adapts the Temporal client to agentapi.Signaler.
+type temporalSignaler struct{ c client.Client }
+
+func (t temporalSignaler) Signal(ctx context.Context, id, name string, arg any) error {
+	return t.c.SignalWorkflow(ctx, id, "", name, arg)
+}
+
+func (t temporalSignaler) Query(ctx context.Context, id, name string, out any) error {
+	v, err := t.c.QueryWorkflow(ctx, id, "", name)
+	if err != nil {
+		return err
+	}
+	return v.Get(out)
 }

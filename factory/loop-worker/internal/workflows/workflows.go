@@ -72,7 +72,10 @@ type PRView struct {
 	Reviews  int
 	Applied  []string
 	Children []string
+	Agent    []wf.AgentSignal // the last maxAgent reports from agent runs
 }
+
+const maxAgent = 20
 
 const maxSeen = 500
 
@@ -122,6 +125,22 @@ func PR(ctx workflow.Context, in PRInput) error {
 		temporal.NewSearchAttributeKeyString(wf.SARepo).ValueSet(in.Repo),
 		temporal.NewSearchAttributeKeyString(wf.SAPR).ValueSet(fmt.Sprint(in.PR)),
 		temporal.NewSearchAttributeKeyString(wf.SALoop).ValueSet("pr"))
+
+	// Agent reports only update the view; they never change control flow. The version marker keeps
+	// histories recorded before this goroutine existed replayable.
+	if workflow.GetVersion(ctx, "agent-signal", workflow.DefaultVersion, 1) >= 1 {
+		ach := workflow.GetSignalChannel(ctx, wf.SigAgent)
+		workflow.Go(ctx, func(gctx workflow.Context) {
+			for {
+				var s wf.AgentSignal
+				ach.Receive(gctx, &s)
+				view.Agent = append(view.Agent, s)
+				if len(view.Agent) > maxAgent {
+					view.Agent = view.Agent[len(view.Agent)-maxAgent:]
+				}
+			}
+		})
+	}
 
 	wake := workflow.GetSignalChannel(ctx, wf.SigEvent)
 	seen := in.Seen

@@ -30,6 +30,7 @@ const (
 const (
 	SigEvent       = "event"
 	SigReleaseSlot = "release_slot"
+	SigAgent       = "agent"
 	UpdReserve     = "reserve"
 	QueryState     = "state"
 )
@@ -160,4 +161,11 @@ type ReserveRequest struct{ Key string }
 type ReserveReply struct {
 	Granted bool
 	Held    int
+}
+
+// AgentSignal is what an agent run reports to its PR workflow through the agent API.
+type AgentSignal struct {
+	Run  string `json:"run"`  // the run key the report came from
+	Kind string `json:"kind"` // progress, ready-for-review, fix-pushed, needs-human, approve, request-changes
+	Note string `json:"note,omitempty"`
 }

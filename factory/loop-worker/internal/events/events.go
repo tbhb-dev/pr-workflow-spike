@@ -225,3 +225,12 @@ func (b *Bus) Consume(ctx context.Context, instance string, ackWait time.Duratio
 	_ = sub.Drain()
 	return nil
 }
+
+// AgentSubject is where agent reports are published: spike.agent.<kind>. It is core NATS, outside the
+// EVENTS stream, which only holds GitHub deliveries.
+func AgentSubject(kind string) string { return "spike.agent." + kind }
+
+// PublishAgent publishes one agent report.
+func (b *Bus) PublishAgent(kind string, data []byte) error {
+	return b.NC.Publish(AgentSubject(kind), data)
+}

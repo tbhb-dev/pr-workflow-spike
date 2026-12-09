@@ -39,13 +39,15 @@ type Config struct {
 	Class    string // the host class; names the runs-<class> queue
 	Version  string
 
-	Webhook, NATS, Worker, UI bool // roles
+	Webhook, NATS, Worker, UI, AgentAPI bool // roles
 
 	TemporalAddress, Namespace string
 	NATSURL                    string
 	StateDir                   string
 	Repo                       string // owner/name
 	WebhookAddr, UIAddr        string
+	AgentAPIAddr               string // loopback only
+	AgentTokenKeyFile          string
 	WebhookSecretFile          string
 	AppID, InstallationID      string
 	AppKeyFile                 string
@@ -90,6 +92,8 @@ func Parse(args []string) (*Config, error) {
 	fs.BoolVar(&c.UI, "ui", false, "run the read-only web UI")
 	fs.StringVar(&c.WebhookAddr, "webhook-addr", env("SPIKE_WEBHOOK_ADDR", ":8080"), "webhook listen address")
 	fs.StringVar(&c.UIAddr, "ui-addr", env("SPIKE_UI_ADDR", "127.0.0.1:8090"), "UI listen address (loopback only)")
+	fs.BoolVar(&c.AgentAPI, "agent-api", false, "run the agent API (/agent/v1/*) on its own loopback listener")
+	fs.StringVar(&c.AgentAPIAddr, "agent-api-addr", env("SPIKE_AGENT_API_ADDR", "127.0.0.1:8091"), "agent API listen address (loopback only)")
 	maxRuns, _ := strconv.Atoi(env("SPIKE_MAX_RUNS", "2"))
 	fs.IntVar(&c.MaxRuns, "max-runs", maxRuns, "leases this host may hold")
 	pmax, _ := strconv.ParseFloat(env("SPIKE_PRESSURE_MAX", "1.5"), 64)
@@ -102,6 +106,7 @@ func Parse(args []string) (*Config, error) {
 	c.NATSURL = env("NATS_URL", "nats://127.0.0.1:4222")
 	c.StateDir = env("SPIKE_STATE_DIR", "")
 	c.Repo = env("SPIKE_REPO", "tbhb-dev/pr-workflow-spike")
+	c.AgentTokenKeyFile = os.Getenv("SPIKE_AGENT_TOKEN_KEY_FILE")
 	c.WebhookSecretFile = os.Getenv("SPIKE_WEBHOOK_SECRET_FILE")
 	c.AppID = os.Getenv("SPIKE_GITHUB_APP_ID")
 	c.InstallationID = os.Getenv("SPIKE_GITHUB_INSTALLATION_ID")
@@ -132,8 +137,11 @@ func Parse(args []string) (*Config, error) {
 	if c.StateDir == "" {
 		return nil, fmt.Errorf("SPIKE_STATE_DIR is required")
 	}
-	if !(c.Webhook || c.NATS || c.Worker || c.UI) {
-		return nil, fmt.Errorf("turn at least one role on: --webhook --nats --worker --ui")
+	if !(c.Webhook || c.NATS || c.Worker || c.UI || c.AgentAPI) {
+		return nil, fmt.Errorf("turn at least one role on: --webhook --nats --worker --ui --agent-api")
+	}
+	if c.AgentAPI && c.AgentTokenKeyFile == "" {
+		return nil, fmt.Errorf("--agent-api needs SPIKE_AGENT_TOKEN_KEY_FILE")
 	}
 	return c, nil
 }
