@@ -5,10 +5,12 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/config"
@@ -47,4 +49,31 @@ func ghCmd(ctx context.Context, args []string) error {
 	out, _ := json.Marshal(v)
 	fmt.Println(string(out))
 	return nil
+}
+
+// pushCmd is `loop-worker push DIR REFSPEC`: git push origin as the spike's own App. The token goes to git
+// through its environment only; nothing is printed.
+func pushCmd(ctx context.Context, args []string) error {
+	if len(args) != 2 {
+		return errors.New("usage: loop-worker push DIR REFSPEC")
+	}
+	cfg, err := config.Parse([]string{"--worker"})
+	if err != nil {
+		return err
+	}
+	gh, err := newGitHub(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	tok, err := gh.Token(ctx)
+	if err != nil {
+		return err
+	}
+	hdr := "AUTHORIZATION: basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+tok))
+	cmd := exec.CommandContext(ctx, "git", "-C", args[0], "push", "origin", args[1])
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
+		"GIT_CONFIG_VALUE_0="+hdr, "GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.CombinedOutput()
+	fmt.Print(string(out))
+	return err
 }
