@@ -133,6 +133,38 @@ func (a *A) ReadReview(ctx context.Context, repo string, n int, head string) (st
 	return latestReviewBody(revs, head), nil
 }
 
+// ReconcileReview reads the PR's reviews and reports the latest approval or change request at head. It is the
+// source-of-truth read a review wait falls back on when its signal never arrived.
+func (a *A) ReconcileReview(ctx context.Context, repo string, n int, head string) (wf.ReviewReconcile, error) {
+	revs, err := a.GH.Reviews(ctx, repo, n)
+	if err != nil {
+		return wf.ReviewReconcile{}, err
+	}
+	return reconcileReview(revs, head), nil
+}
+
+func reconcileReview(revs []ghclient.Review, head string) wf.ReviewReconcile {
+	out := wf.ReviewReconcile{Seen: fmt.Sprintf("%d reviews, none verdict-bearing at %s", len(revs), head)}
+	for i := len(revs) - 1; i >= 0; i-- {
+		r := revs[i]
+		if r.CommitID != head {
+			continue
+		}
+		switch r.State {
+		case "APPROVED":
+			out.Verdict = wf.VerdictApprove
+		case "CHANGES_REQUESTED":
+			out.Verdict = wf.VerdictRequestChanges
+		default:
+			continue
+		}
+		out.Found, out.ReviewID, out.Note = true, r.ID, r.Body
+		out.Seen = fmt.Sprintf("review %d (%s) at %s", r.ID, r.State, head)
+		return out
+	}
+	return out
+}
+
 func latestReviewBody(revs []ghclient.Review, head string) string {
 	for i := len(revs) - 1; i >= 0; i-- {
 		if r := revs[i]; r.State == "CHANGES_REQUESTED" && r.CommitID == head && strings.TrimSpace(r.Body) != "" {
