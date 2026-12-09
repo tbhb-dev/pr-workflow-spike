@@ -56,3 +56,37 @@ The rule for a change that alters command order for histories that may still be 
 `workflow.GetVersion` (keep both branches until no old history is open), or ship it as a new build id under worker
 versioning so open workflows finish on the old build (see "Build ids and deploy"). Replay tests catch the first
 kind of break only for the histories in the repo, so a new kind of workflow path needs a new golden history.
+
+## Build ids and deploy (native stack)
+
+Workers use Temporal worker deployment versioning (SDK `DeploymentOptions`, deployment `spike-loop`, build id
+`b-<first 12 of the commit sha>`, set by `SPIKE_BUILD_ID`). Workflows default to **Pinned**: one in flight finishes on the
+build it started on, and a new one starts on the deployment's current version. `Cap`, `Admission` and `Router` never
+finish, so they are **AutoUpgrade** and move to the current build at their next task. The build id is in the spike UI
+(`build …` in the nav bar, `Version` on the Workers page) and, per workflow, in the Temporal UI.
+
+```sh
+native/deploy.sh REF                  # build REF, start the edge and worker on it, make it current
+native/watch-main.sh                  # self-deploy: when main's `conclusion` check is green on a new main, run deploy.sh
+native/rollback.sh [BUILD_ID]         # the escape hatch, below
+```
+
+Builds live in `$SPIKE_STATE_DIR/builds/<id>/`; `deploy/current` and `deploy/previous` name the build ids. A deploy
+restarts the edge and worker on the new binary and keeps the old binary running worker-only (a *drainer*, pid files
+`run/drain-*`) so pinned workflows keep their pollers. Reap a drainer once `temporal worker deployment describe-version`
+says the build is `drained`. The first versioned deploy also terminates the cap, admit and repo-router singletons so they
+restart on the new build. "Main is green" is the merge queue's `conclusion` check run on the commit main points at, since
+`ci.yml` has no `push` trigger.
+
+### Escape hatch: roll back to the previous build
+
+A merged change can break the service that would fix it (the webhook, the worker, the UI). On the host:
+
+```sh
+cd deploy/spike && SPIKE_LOCAL_ENV=… native/rollback.sh        # or: native/rollback.sh b-<sha12>
+```
+
+It pauses the watcher (`deploy/pause`), restarts the edge and worker from the previous build's binary in `builds/`, makes
+that build current, and demotes the broken build to a drainer. It needs only the state folder, the binaries and the
+`temporal` CLI. Afterwards: fix main (revert is a human choice), then `rm $SPIKE_STATE_DIR/deploy/pause`. Workflows
+pinned to the broken build keep running on its drainer; terminate them by hand if the build is unusable.

@@ -35,10 +35,12 @@ type Timeouts struct {
 
 // Config is everything one service instance needs.
 type Config struct {
-	Instance string // "edge" or "worker": the instance's own name
-	Host     string // the stand-in host name; names the claim-<host> and runs-<host> queues
-	Class    string // the host class; names the runs-<class> queue
-	Version  string
+	Instance   string // "edge" or "worker": the instance's own name
+	Host       string // the stand-in host name; names the claim-<host> and runs-<host> queues
+	Class      string // the host class; names the runs-<class> queue
+	Version    string
+	BuildID    string // worker-versioning build id (SPIKE_BUILD_ID); empty runs unversioned, as before round 6b
+	Deployment string // worker deployment name (SPIKE_DEPLOYMENT)
 
 	Webhook, NATS, Worker, UI, AgentAPI bool // roles
 
@@ -94,7 +96,10 @@ func env(name, def string) string {
 
 // Parse reads the arguments after the `serve` leaf.
 func Parse(args []string) (*Config, error) {
-	c := &Config{Version: "spike-1"}
+	c := &Config{Version: "spike-1", BuildID: os.Getenv("SPIKE_BUILD_ID"), Deployment: env("SPIKE_DEPLOYMENT", "spike-loop")}
+	if c.BuildID != "" {
+		c.Version = c.BuildID
+	}
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.StringVar(&c.Instance, "instance", env("SPIKE_INSTANCE", "edge"), "this instance's name")
 	fs.StringVar(&c.Host, "host", env("SPIKE_HOST", "spikehost-a"), "stand-in host name")
