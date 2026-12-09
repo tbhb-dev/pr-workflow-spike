@@ -1,6 +1,10 @@
-# SPDX-License-Identifier: Apache-2.0
-# Copyright Tony Burns
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Tony Burns
 
 go 1.27.3
 
-use ./factory/slug
+use (
+	./factory/loop-worker
+	./factory/slug
+	./factory/spike-cli
+)

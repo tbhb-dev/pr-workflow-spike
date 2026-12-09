@@ -2,6 +2,15 @@
 // Copyright Tony Burns
 
 // Package slug turns titles into URL-safe slugs.
+//
+// Make applies these rules:
+//   - The input is lowercased.
+//   - Only the ASCII letters a-z and digits 0-9 are kept.
+//   - Every other character, including non-ASCII letters, is a separator.
+//   - A run of separators becomes a single hyphen.
+//   - Leading and trailing separators are dropped, so the result never
+//     starts or ends with a hyphen.
+//   - An input with no letters or digits gives the empty string.
 package slug
 
 import "strings"
@@ -31,4 +40,15 @@ func Reverse(s string) string {
 		r[i], r[j] = r[j], r[i]
 	}
 	return string(r)
+}
+
+// Truncate cuts s to at most max bytes and never leaves a trailing hyphen.
+func Truncate(s string, max int) string {
+	if max < 0 {
+		max = 0
+	}
+	if len(s) > max {
+		s = s[:max]
+	}
+	return strings.TrimRight(s, "-")
 }
