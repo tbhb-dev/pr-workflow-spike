@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/ghclient"
@@ -143,4 +144,9 @@ func TestSignalPRPushFansOutToBase(t *testing.T) {
 	if n != 2 || !reflect.DeepEqual(tc.ids, want) {
 		t.Fatalf("n=%d signalled %v, want %v", n, tc.ids, want)
 	}
+}
+
+// ListWorkflow finds no PR workflows waiting on main.
+func (r *recTC) ListWorkflow(context.Context, *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
+	return &workflowservice.ListWorkflowExecutionsResponse{}, nil
 }

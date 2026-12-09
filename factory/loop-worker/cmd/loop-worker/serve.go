@@ -290,7 +290,7 @@ func startWorkers(cfg *config.Config, tc client.Client, a *activities.A, table *
 	for n, f := range map[string]any{wf.ActReadPR: a.ReadPR, wf.ActReadIssue: a.ReadIssue, wf.ActOpenPR: a.OpenPR, wf.ActMergePR: a.MergePR,
 		wf.ActComment: a.Comment, wf.ActPostReview: a.PostReview, wf.ActRecordApply: a.RecordApplied, wf.ActSignalPR: a.SignalPR,
 		wf.ActClassifyFailedJobs: a.ClassifyFailedJobs, wf.ActReadReview: a.ReadReview, wf.ActCheckMergeable: a.CheckMergeable,
-		wf.ActReadMainCI: a.ReadMainCI, wf.ActRerunCI: a.RerunCI} {
+		wf.ActReadMainCI: a.ReadMainCI, wf.ActRerunCI: a.RerunCI, wf.ActCloseIssue: a.CloseIssue} {
 		w.RegisterActivityWithOptions(f, activityName(n))
 	}
 	ws = append(ws, w)

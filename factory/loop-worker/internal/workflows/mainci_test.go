@@ -70,7 +70,7 @@ func TestInfraRerunThenGreen(t *testing.T) {
 		return wf.MainState{SHA: "m1", CI: "success"}
 	}}
 	reruns, _, _, pv := mergedRun(t, f)
-	if reruns != 1 || pv.Stage != "main-green" || pv.MainSHA != "m1" {
+	if reruns != 1 || pv.Stage != "done" || pv.MainSHA != "m1" {
 		t.Fatalf("reruns=%d stage=%q sha=%q", reruns, pv.Stage, pv.MainSHA)
 	}
 }

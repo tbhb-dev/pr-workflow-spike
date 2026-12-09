@@ -529,7 +529,7 @@
                 "metadata": {
                   "encoding": "anNvbi9wbGFpbg=="
                 },
-                "data": "Im1haW4tY2ki"
+                "data": "Im1haW4tc3RlcCI="
               }
             ]
           },
@@ -561,7 +561,7 @@
                 "encoding": "anNvbi9wbGFpbg==",
                 "type": "S2V5d29yZExpc3Q="
               },
-              "data": "WyJhZ2VudC1yZWFjdC0xIiwiYWdlbnQtc2lnbmFsLTEiLCJtYWluLWNpLTEiXQ=="
+              "data": "WyJhZ2VudC1yZWFjdC0xIiwiYWdlbnQtc2lnbmFsLTEiLCJtYWluLXN0ZXAtMSJd"
             }
           }
         }
@@ -1025,7 +1025,7 @@
                 "encoding": "anNvbi9wbGFpbg==",
                 "type": "VGV4dA=="
               },
-              "data": "Im1haW4tZ3JlZW4i"
+              "data": "ImRvbmUi"
             }
           }
         }

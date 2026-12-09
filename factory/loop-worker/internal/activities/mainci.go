@@ -25,10 +25,10 @@ func (a *A) ReadMainCI(ctx context.Context, repo string, n int) (wf.MainState, e
 	if err != nil {
 		return wf.MainState{}, err
 	}
-	if p.MergeCommitSHA == "" {
+	if p.MergeSHA == "" {
 		return wf.MainState{}, errors.New("pull request has no merge commit")
 	}
-	ms := wf.MainState{SHA: p.MergeCommitSHA, CI: "none"}
+	ms := wf.MainState{SHA: p.MergeSHA, CI: "none"}
 	runs, err := a.GH.ListRuns(ctx, repo, "head_sha="+ms.SHA)
 	if err != nil {
 		return ms, err
