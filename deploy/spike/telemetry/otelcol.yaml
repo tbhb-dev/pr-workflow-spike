@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+# File-backed collector: OTLP in on localhost, JSON lines out under ${SPIKE_OTEL_DIR}. No other exporter.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: ${env:SPIKE_OTEL_BIND:-127.0.0.1}:4318
+      grpc:
+        endpoint: ${env:SPIKE_OTEL_BIND:-127.0.0.1}:4317
+processors:
+  batch:
+    timeout: 2s
+exporters:
+  file/traces:
+    path: ${env:SPIKE_OTEL_DIR}/traces/traces.jsonl
+    format: json
+    rotation: &rot {max_megabytes: 20, max_days: 7, max_backups: 10, localtime: false}
+  file/metrics:
+    path: ${env:SPIKE_OTEL_DIR}/metrics/metrics.jsonl
+    format: json
+    rotation: *rot
+  file/logs:
+    path: ${env:SPIKE_OTEL_DIR}/logs/logs.jsonl
+    format: json
+    rotation: *rot
+service:
+  telemetry:
+    metrics:
+      level: none
+    logs:
+      level: warn
+  pipelines:
+    traces:  {receivers: [otlp], processors: [batch], exporters: [file/traces]}
+    metrics: {receivers: [otlp], processors: [batch], exporters: [file/metrics]}
+    logs:    {receivers: [otlp], processors: [batch], exporters: [file/logs]}

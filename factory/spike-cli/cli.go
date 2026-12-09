@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 )
 
@@ -157,6 +158,9 @@ func send(r request, env Env, hc Doer) (string, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+env.Token)
 	req.Header.Set("X-Spike-Run-Id", env.ID)
+	if tp := os.Getenv("SPIKE_TRACEPARENT"); tp != "" {
+		req.Header.Set("traceparent", tp)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

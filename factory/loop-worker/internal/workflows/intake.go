@@ -80,6 +80,8 @@ func Intake(ctx workflow.Context, in IntakeInput) (string, error) {
 		temporal.NewSearchAttributeKeyString(wf.SAPR).ValueSet(fmt.Sprint(in.Issue)),
 		temporal.NewSearchAttributeKeyString(wf.SALoop).ValueSet("intake"))
 	stage("ready")
+	readyMs := workflow.Now(ctx).UnixMilli() // the issue became Ready (the router started this Intake on the label)
+	lifeEvent(ctx, in.Repo, in.Issue, 0, "", "ready", readyMs)
 
 	cancelCh := workflow.GetSignalChannel(ctx, wf.SigIntakeCancel)
 	admittedCh := workflow.GetSignalChannel(ctx, wf.SigAdmitted)
@@ -102,6 +104,9 @@ func Intake(ctx workflow.Context, in IntakeInput) (string, error) {
 	}
 	finish := func(s, note string) (string, error) {
 		stage(s)
+		if s == "withdrawn" || s == "cancelled" {
+			lifeEvent(ctx, in.Repo, in.Issue, 0, "", "failed", workflow.Now(ctx).UnixMilli(), "reason", "intake_"+s)
+		}
 		view.Note = note
 		return s + ": " + note, nil
 	}
@@ -147,6 +152,8 @@ func Intake(ctx workflow.Context, in IntakeInput) (string, error) {
 		return finish("withdrawn", "no longer Ready at admission")
 	}
 	stage("building")
+	lifeEvent(ctx, in.Repo, in.Issue, 0, "", "admitted", workflow.Now(ctx).UnixMilli())
+	lifeCount(ctx, "spike_intake_admitted_total", map[string]string{"repo": in.Repo})
 	bctx, bcancel := workflow.WithCancel(ctx)
 	defer bcancel()
 	var res wf.RunResult
@@ -154,7 +161,7 @@ func Intake(ctx workflow.Context, in IntakeInput) (string, error) {
 	var buildErr error
 	fut := workflow.ExecuteChildWorkflow(workflow.WithChildOptions(bctx, workflow.ChildWorkflowOptions{
 		WorkflowID: BuildID(in.Repo, in.Issue, in.Attempt), TaskQueue: "loops",
-	}), Build, BuildInput{Repo: in.Repo, Issue: in.Issue, Attempt: in.Attempt, T: in.T, Hosts: in.Hosts, Class: in.Class})
+	}), Build, BuildInput{Repo: in.Repo, Issue: in.Issue, Attempt: in.Attempt, T: in.T, Hosts: in.Hosts, Class: in.Class, ReadyMs: readyMs})
 	workflow.Go(ctx, func(gctx workflow.Context) {
 		buildErr = fut.Get(gctx, &res)
 		buildDone = true

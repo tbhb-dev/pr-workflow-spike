@@ -16,6 +16,7 @@ x-service-env: &service-env
   SPIKE_GITHUB_APP_KEY_FILE: /run/secrets/app-key.pem
   SPIKE_REPO: ${SPIKE_REPO:-tbhb-dev/pr-workflow-spike}
   SPIKE_LAUNCHER_URL: ${SPIKE_LAUNCHER_URL:-http://host.docker.internal:47661}
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otelcol:4318
 
 services:
   nats:
@@ -53,6 +54,20 @@ services:
       timeout: 5s
       retries: 20
 
+  otelcol:
+    # Receives OTLP from edge and worker, writes JSON lines to the otel-data volume. Nothing leaves the host.
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config", "/etc/otelcol/otelcol.yaml"]
+    environment:
+      SPIKE_OTEL_DIR: /data
+      SPIKE_OTEL_BIND: 0.0.0.0  # inside the container; the host ports below are loopback only
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+    volumes:
+      - ./telemetry/otelcol.yaml:/etc/otelcol/otelcol.yaml:ro
+      - otel-data:/data
+
   edge:
     build:
       context: ../../factory/loop-worker
@@ -73,6 +88,8 @@ services:
       - ${APP_KEY_HOST_PATH}:/run/secrets/app-key.pem:ro
       - ${WEBHOOK_SECRET_HOST_PATH}:/run/secrets/webhook-secret:ro
     depends_on:
+      otelcol:
+        condition: service_started
       nats:
         condition: service_healthy
       temporal:
@@ -90,6 +107,8 @@ services:
       - workerstate:/state
       - ${APP_KEY_HOST_PATH}:/run/secrets/app-key.pem:ro
     depends_on:
+      otelcol:
+        condition: service_started
       temporal:
         condition: service_healthy
 
@@ -107,3 +126,4 @@ volumes:
   temporaldata:
   edgestate:
   workerstate:
+  otel-data:
