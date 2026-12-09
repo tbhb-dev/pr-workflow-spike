@@ -113,6 +113,18 @@ func (a *A) failureText(ctx context.Context, repo, sha string) string {
 				s, _ := out["summary"].(string)
 				fmt.Fprintf(&b, "%s: %s %s\n", rm["name"], t, s)
 			}
+			// An Actions job leaves its title and summary empty; the message is in the annotations.
+			if id, ok := rm["id"].(float64); ok {
+				av, aerr := a.GH.REST(ctx, "GET", fmt.Sprintf("/repos/%s/check-runs/%d/annotations?per_page=50", repo, int64(id)), nil)
+				if as, _ := av.([]any); aerr == nil {
+					for _, x := range as {
+						am, _ := x.(map[string]any)
+						msg, _ := am["message"].(string)
+						path, _ := am["path"].(string)
+						fmt.Fprintf(&b, "  %s %s\n", path, msg)
+					}
+				}
+			}
 		}
 	}
 	return b.String()

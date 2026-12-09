@@ -113,6 +113,8 @@ func remember(seen []string, id string) ([]string, bool) {
 func PR(ctx workflow.Context, in PRInput) error {
 	log := workflow.GetLogger(ctx)
 	view := PRView{Stage: "start", Fixes: in.Fixes, Bases: in.Bases, Reviews: in.Reviews}
+	// Run keys carry this incarnation tag, so a PR workflow restarted by hand never attaches to the finished runs of an earlier one (launch names are stable per key).
+	ep := workflow.GetInfo(ctx).WorkflowExecution.RunID[:6]
 	if err := workflow.SetQueryHandler(ctx, wf.QueryState, func() (PRView, error) { return view, nil }); err != nil {
 		return err
 	}
@@ -218,7 +220,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 			view.Stage = "base_merge"
 			setStage(ctx, view.Stage)
 			res, err := runChild(ctx, in, wf.RunInput{
-				Key: fmt.Sprintf("%s/%d/base/%d", in.Repo, in.PR, view.Bases), Repo: in.Repo,
+				Key: fmt.Sprintf("%s/%d/base/%d-%s", in.Repo, in.PR, view.Bases, ep), Repo: in.Repo,
 				Profile: wf.ProfileBaseMerge, Branch: st.HeadRef,
 			})
 			view.Children = append(view.Children, res.Key)
@@ -226,7 +228,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 				// A clean merge was not possible: an agent run resolves the conflict on the branch.
 				log.Warn("base merge needs a person or an agent", "detail", res.Detail)
 				fres, _ := runChild(ctx, in, wf.RunInput{
-					Key: fmt.Sprintf("%s/%d/fix-conflict/%d", in.Repo, in.PR, view.Bases), Repo: in.Repo,
+					Key: fmt.Sprintf("%s/%d/fix-conflict/%d-%s", in.Repo, in.PR, view.Bases, ep), Repo: in.Repo,
 					Profile: wf.ProfileFix, Branch: st.HeadRef,
 					Brief: "The base branch moved and this branch conflicts with it. Merge origin/main into the branch, resolve the conflicts keeping the intent of both sides, run the tests, and commit.",
 				})
@@ -249,7 +251,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 			view.Stage = "fix"
 			setStage(ctx, view.Stage)
 			res, err := runChild(ctx, in, wf.RunInput{
-				Key: fmt.Sprintf("%s/%d/fix/%d", in.Repo, in.PR, view.Fixes), Repo: in.Repo,
+				Key: fmt.Sprintf("%s/%d/fix/%d-%s", in.Repo, in.PR, view.Fixes, ep), Repo: in.Repo,
 				Profile: wf.ProfileFix, Branch: st.HeadRef,
 				Brief: "CI failed on this pull request. Failing checks:\n" + st.FailedSummary,
 			})
@@ -278,7 +280,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 			}
 			view.Fixes++
 			res, _ := runChild(ctx, in, wf.RunInput{
-				Key: fmt.Sprintf("%s/%d/fix/%d", in.Repo, in.PR, view.Fixes), Repo: in.Repo,
+				Key: fmt.Sprintf("%s/%d/fix/%d-%s", in.Repo, in.PR, view.Fixes, ep), Repo: in.Repo,
 				Profile: wf.ProfileFix, Branch: st.HeadRef,
 				Brief: "A reviewer requested changes. Read the review on the pull request and address it.",
 			})
@@ -294,7 +296,7 @@ func PR(ctx workflow.Context, in PRInput) error {
 			view.Stage = "review"
 			setStage(ctx, view.Stage)
 			res, err := runChild(ctx, in, wf.RunInput{
-				Key: fmt.Sprintf("%s/%d/review/%d", in.Repo, in.PR, view.Reviews), Repo: in.Repo,
+				Key: fmt.Sprintf("%s/%d/review/%d-%s", in.Repo, in.PR, view.Reviews, ep), Repo: in.Repo,
 				Profile: wf.ProfileReview, Branch: st.HeadRef,
 			})
 			view.Children = append(view.Children, res.Key)
