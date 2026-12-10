@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -232,7 +233,13 @@ func (a *A) ReadIssue(ctx context.Context, repo string, n int) (wf.IssueInfo, er
 			}
 		}
 	}
+	out.Load = loadIssue(out.Labels)
 	return out, err
+}
+
+// loadIssue is true only when load mode is switched on (SPIKE_LOAD=1) and the issue carries the load label.
+func loadIssue(labels []string) bool {
+	return os.Getenv("SPIKE_LOAD") == "1" && slices.Contains(labels, wf.LabelLoad)
 }
 
 // OpenPR makes the PR for an agent branch ready: it opens one, or takes over the one the host's wrapper
@@ -371,7 +378,7 @@ func (a *A) SignalLifeMeta(ctx context.Context, in workflows.BuildInput, pr int,
 		ID: id, TaskQueue: "loops",
 		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
 		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE,
-	}, workflows.PR, workflows.PRInput{Repo: in.Repo, PR: pr, T: in.T, Hosts: in.Hosts, Class: in.Class})
+	}, workflows.PR, workflows.PRInput{Repo: in.Repo, PR: pr, T: in.T, Hosts: in.Hosts, Class: in.Class, Load: in.Load})
 	return err
 }
 
@@ -473,6 +480,9 @@ func hostOrder(hosts []string, key string) []string {
 	return append(append([]string{}, hosts[off:]...), hosts[:off]...)
 }
 
+// LoadModel is the model every run uses in load mode, whatever its profile.
+const LoadModel = "claude-haiku-5-5"
+
 // RunHarness is start-or-attach. The launch name is stable per run key, so a retry after a worker kill
 // finds the run that is already going and waits for it, instead of launching a second one.
 func (a *A) RunHarness(ctx context.Context, req wf.HarnessRequest) (wf.HarnessReply, error) {
@@ -494,6 +504,7 @@ func (a *A) RunHarness(ctx context.Context, req wf.HarnessRequest) (wf.HarnessRe
 	st, _ := a.Launcher.Status(ctx, req.Name)
 	if !st.Known {
 		spec := launcher.Spec{Name: req.Name, Repo: req.Repo, RunKey: req.Key, Reason: "spike: " + req.Key, Traceparent: telemetry.Inject(runCtx), Brief: brief(req), Harness: "claude", Effort: "medium"}
+		spec.Load = req.Load
 		switch req.Profile {
 		case wf.ProfileReview:
 			// Never the maker's model: the maker is Sonnet, the reviewer is Opus, and the account is picked per run.
@@ -502,6 +513,9 @@ func (a *A) RunHarness(ctx context.Context, req wf.HarnessRequest) (wf.HarnessRe
 			spec.Model, spec.Profile, spec.StartRef = "claude-sonnet-5-5", "build", "refs/heads/"+req.Branch
 		default:
 			spec.Model, spec.Profile = "claude-sonnet-5-5", "build"
+		}
+		if req.Load {
+			spec.Model = LoadModel
 		}
 		var last error
 		for _, h := range hostOrder(a.Cfg.AgentHosts, req.Key) {

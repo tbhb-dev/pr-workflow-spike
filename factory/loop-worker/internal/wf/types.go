@@ -123,6 +123,7 @@ type RunInput struct {
 	Probe   time.Duration // probe only: how long the step sleeps
 	// PreferHost names the host to try first (the one whose workspace holds the branch).
 	PreferHost string
+	Load       bool // load mode: the run uses the load model and account
 }
 
 // RunResult is a run child's outcome.
@@ -166,6 +167,7 @@ type HarnessRequest struct {
 	PR      int
 	Name    string // the launch name, derived from Key by the workflow
 	Hosts   []string
+	Load    bool // load mode: Haiku, and the pinned account only
 }
 type HarnessReply struct {
 	Name     string
@@ -246,6 +248,7 @@ type IssueInfo struct {
 	Body   string
 	Open   bool
 	Labels []string
+	Load   bool // SPIKE_LOAD=1 and the issue has the load label
 }
 
 // LabelRestart on a PR starts a new PR workflow execution after the last one ended.
@@ -253,6 +256,9 @@ const LabelRestart = "restart"
 
 // LabelReady is the label that makes an issue Ready; the Intake trigger.
 const LabelReady = "ready"
+
+// LabelLoad marks an issue as a load-test issue; it counts only when SPIKE_LOAD=1.
+const LabelLoad = "load"
 
 // AdmitEntry is one issue waiting for a build slot. Prio is 0 (most urgent) to 3; Seq is the order it
 // arrived in, which breaks ties.

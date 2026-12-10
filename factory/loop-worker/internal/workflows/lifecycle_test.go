@@ -4,6 +4,7 @@
 package workflows
 
 import (
+	"context"
 	"maps"
 	"sync"
 	"testing"
@@ -144,5 +145,79 @@ func TestReadyToDoneRecordedOnceFromReady(t *testing.T) {
 	}
 	if got := run(false); len(got) != 0 {
 		t.Fatalf("a metaless execution recorded ready_to_done %v", got)
+	}
+}
+
+// A PR workflow the router started (Load false) takes load mode from the LifeMeta signal, so the runs it starts
+// afterwards, the review here, carry Load.
+func TestLifeMetaLoadReachesRuns(t *testing.T) {
+	f := &fakeGH{read: func(n int) wf.PRState {
+		st := green("h1")
+		if n > 2 {
+			st.Merged, st.Open = true, false
+		}
+		return st
+	}}
+	env := newEnv(t, f)
+	var mu sync.Mutex
+	var loads []bool
+	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(func(_ workflow.Context, in RunWFInput) (wf.RunResult, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		loads = append(loads, in.Run.Load)
+		return wf.RunResult{}, nil
+	}).After(time.Hour)
+	env.RegisterDelayedCallback(func() { env.SignalWorkflow(SigLifeMeta, LifeMeta{Issue: 3, Load: true}) }, 0) // as signal-with-start delivers it: before the first run
+	env.ExecuteWorkflow(PR, prInput())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(loads) == 0 {
+		t.Fatal("no run started")
+	}
+	for i, l := range loads {
+		if !l {
+			t.Fatalf("run %d of %v lacks Load", i, loads)
+		}
+	}
+}
+
+// A PR workflow started before any LifeMeta signal learns Load from the issue its body references.
+func TestRunsReadLoadFromIssue(t *testing.T) {
+	f := &fakeGH{read: func(n int) wf.PRState {
+		st := green("h1")
+		st.Issue = 3
+		if n > 2 {
+			st.Merged, st.Open = true, false
+		}
+		return st
+	}}
+	env := newEnv(t, f)
+	env.RegisterActivityWithOptions(func(context.Context, string, int) (wf.IssueInfo, error) {
+		return wf.IssueInfo{Load: true}, nil
+	}, activity.RegisterOptions{Name: wf.ActReadIssue})
+	var mu sync.Mutex
+	var loads []bool
+	env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(func(_ workflow.Context, in RunWFInput) (wf.RunResult, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		loads = append(loads, in.Run.Load)
+		return wf.RunResult{}, nil
+	}).After(time.Hour)
+	env.ExecuteWorkflow(PR, prInput())
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(loads) == 0 {
+		t.Fatal("no run started")
+	}
+	for i, l := range loads {
+		if !l {
+			t.Fatalf("run %d of %v lacks Load", i, loads)
+		}
 	}
 }

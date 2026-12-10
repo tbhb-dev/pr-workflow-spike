@@ -116,9 +116,21 @@ func (l *Local) meterRead(account, window string) float64 {
 
 // PickAccount returns the first account in preference order that has a token, is not in a quota cooldown,
 // and is under 0.90 (5h) and 0.95 (7d). The token itself is read later, only into the child's environment.
-func (l *Local) PickAccount() (string, error) {
+func (l *Local) PickAccount() (string, error) { return l.pick(Accounts) }
+
+// PickLoadAccount is PickAccount for a load run: only the account named by SPIKE_LOAD_ACCOUNT is eligible, and
+// when it is unusable the run is refused (so it queues), never moved to another account.
+func (l *Local) PickLoadAccount() (string, error) {
+	a := os.Getenv("SPIKE_LOAD_ACCOUNT")
+	if a == "" {
+		return "", fmt.Errorf("%w: load run but SPIKE_LOAD_ACCOUNT is unset", ErrRefused)
+	}
+	return l.pick([]string{a})
+}
+
+func (l *Local) pick(accounts []string) (string, error) {
 	var why []string
-	for _, a := range Accounts {
+	for _, a := range accounts {
 		if st, err := os.Stat(filepath.Join(l.TokenDir, "oauth-token."+a)); err != nil || st.Size() == 0 {
 			why = append(why, a+": no token")
 			continue
@@ -253,7 +265,11 @@ func (l *Local) Launch(ctx context.Context, s Spec) (err error) {
 	if l.Running() >= cap {
 		return fmt.Errorf("%w: spike run cap (%d) reached", ErrRefused, cap)
 	}
-	account, err := l.PickAccount()
+	pick := l.PickAccount
+	if s.Load {
+		pick = l.PickLoadAccount
+	}
+	account, err := pick()
 	if err != nil {
 		return err
 	}
