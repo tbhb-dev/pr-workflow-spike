@@ -1,0 +1,12 @@
+{
+  "rerun": {
+    "min_confidence": 0.8,
+    "classes": {
+      "defect": "deterministic",
+      "check_gap": "deterministic",
+      "flake_infra": "flaky",
+      "base_drift": "drift",
+      "loop": "loop"
+    }
+  }
+}
