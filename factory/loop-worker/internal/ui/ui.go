@@ -62,10 +62,12 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 		}
 		return t.UTC().Format("2006-01-02 15:04:05Z")
 	},
-	"join": func(s []string) string { return strings.Join(s, ", ") },
-	"dict": func(r WorkflowRow, class string) wfRow { return wfRow{r, class} },
-	"tui":  temporalUI,
-	"isPR": func(id string) bool { return strings.HasPrefix(id, "pr/") },
+	"join":  func(s []string) string { return strings.Join(s, ", ") },
+	"dict":  func(r WorkflowRow, class string) wfRow { return wfRow{r, class} },
+	"tui":   temporalUI,
+	"isPR":  func(id string) bool { return strings.HasPrefix(id, "pr/") },
+	"prURL": prURL,
+	"idURL": func(id string) string { return prURL(prFromID(id)) },
 	"dur": func(a, b time.Time) string {
 		if a.IsZero() {
 			return ""
@@ -95,7 +97,7 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 <h1>{{.Title}}</h1>{{if .Err}}<p class="bad">{{.Err}}</p>{{end}}{{end}}
 {{define "foot"}}</body></html>{{end}}
 
-{{define "wfrow"}}<tr class="{{.Class}}"><td>{{if isPR .R.ID}}<a href="/workflow?id={{.R.ID | urlquery}}">{{.R.ID}}</a>{{else}}{{.R.ID}}{{end}} <a class="muted" href="{{tui .R.ID ""}}">[temporal]</a></td><td>{{.R.Type}}</td><td>{{.R.Status}}</td><td>{{.R.Stage}}</td><td>{{.R.PR}}</td><td>{{ts .R.StartTime}}</td></tr>{{end}}
+{{define "wfrow"}}<tr class="{{.Class}}"><td>{{if isPR .R.ID}}<a href="/workflow?id={{.R.ID | urlquery}}">{{.R.ID}}</a>{{else}}{{.R.ID}}{{end}} <a class="muted" href="{{tui .R.ID ""}}">[temporal]</a></td><td>{{.R.Type}}</td><td>{{.R.Status}}</td><td>{{.R.Stage}}</td><td>{{if and (eq .R.Loop "pr") (prURL .R.Repo .R.PR)}}<a href="{{prURL .R.Repo .R.PR}}">{{.R.Repo}}#{{.R.PR}}</a>{{else}}{{.R.PR}}{{end}}</td><td>{{ts .R.StartTime}}</td></tr>{{end}}
 
 {{define "index"}}{{template "head" .}}
 <h2>PR workflows</h2>
@@ -108,7 +110,7 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 {{template "foot"}}{{end}}
 
 {{define "workflow"}}{{template "head" .}}
-{{with .D}}<p><b>{{.ID}}</b> · run <span class="mono">{{.RunID}}</span> · status <b>{{.Status}}</b> · stage <b>{{.Stage}}</b> · started {{ts .Started}}{{if not .Closed.IsZero}} · closed {{ts .Closed}}{{end}} · <a href="{{tui .ID .RunID}}">Temporal web UI</a></p>
+{{with .D}}<p><b>{{.ID}}</b>{{with idURL .ID}} · <a href="{{.}}">PR on GitHub</a>{{end}} · run <span class="mono">{{.RunID}}</span> · status <b>{{.Status}}</b> · stage <b>{{.Stage}}</b> · started {{ts .Started}}{{if not .Closed.IsZero}} · closed {{ts .Closed}}{{end}} · <a href="{{tui .ID .RunID}}">Temporal web UI</a></p>
 {{if .ContinuedFrom}}<p class="muted">continued as new from run <a href="{{tui .ID .ContinuedFrom}}">{{.ContinuedFrom}}</a> (only this run's history is shown)</p>{{end}}
 {{if .Failure}}<p class="bad">{{.Failure}}</p>{{end}}
 {{$.Diagram}}

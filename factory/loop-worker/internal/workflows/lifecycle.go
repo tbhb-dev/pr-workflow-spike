@@ -28,6 +28,7 @@ type LifeMeta struct {
 	Issue    int
 	ReadyMs  int64
 	PROpenMs int64
+	Load     bool // the issue is a load issue: the PR's runs use load mode
 }
 
 const (

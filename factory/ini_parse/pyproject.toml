@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+[project]
+name = "ini_parse"
+version = "0.1.0"
+description = "Spike package: parse INI text."
+requires-python = ">=3.13"

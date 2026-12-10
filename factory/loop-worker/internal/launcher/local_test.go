@@ -255,3 +255,39 @@ func TestFreeBranchRemovesFinishedWorktree(t *testing.T) {
 		t.Fatalf("next run cannot take the branch: %s", out)
 	}
 }
+
+func TestLoadRunPinnedAccount(t *testing.T) {
+	l, _ := fixture(t)
+	t.Setenv("SPIKE_LOAD_ACCOUNT", "secondary")
+	if a, err := l.PickLoadAccount(); err != nil || a != "secondary" {
+		t.Fatalf("pinned pick %q %v", a, err)
+	}
+	// Over its meter limit: refused, though admin and primary are free.
+	l.Meter = func(a, w string) float64 {
+		if a == "secondary" {
+			return 0.99
+		}
+		return 0
+	}
+	err := l.Launch(context.Background(), Spec{Name: "spike-l1", Model: "m", Profile: "review", Ref: "main", Load: true})
+	if !errors.Is(err, ErrRefused) {
+		t.Fatalf("over limit: %v", err)
+	}
+	if _, ok := l.readMeta("spike-l1"); ok {
+		t.Fatal("the refused load run started on another account")
+	}
+	// No token, and an unset pin, are refusals too.
+	l.Meter = func(a, w string) float64 { return 0 }
+	_ = os.Remove(filepath.Join(l.TokenDir, "oauth-token.secondary"))
+	if _, err := l.PickLoadAccount(); !errors.Is(err, ErrRefused) {
+		t.Fatalf("no token: %v", err)
+	}
+	t.Setenv("SPIKE_LOAD_ACCOUNT", "")
+	if _, err := l.PickLoadAccount(); !errors.Is(err, ErrRefused) {
+		t.Fatalf("unset pin: %v", err)
+	}
+	// A run without Load keeps the usual order.
+	if a, err := l.PickAccount(); err != nil || a != "admin" {
+		t.Fatalf("normal pick %q %v", a, err)
+	}
+}

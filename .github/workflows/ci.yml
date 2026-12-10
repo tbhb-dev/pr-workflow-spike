@@ -8,7 +8,8 @@ name: ci
 # always reports (the merge queue waits for it), no push trigger (merge_group gates main).
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    # edited: a stack layer retargeted to main needs CI against its new base at the same head.
+    types: [opened, synchronize, reopened, edited]
   merge_group:
 
 permissions:
