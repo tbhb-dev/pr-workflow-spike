@@ -34,6 +34,7 @@ type Timeouts struct {
 	ReviewWait           time.Duration // P: p95 of a review run (30 min); then reconcile against GitHub reviews
 	MainWait             time.Duration // P: 20 min for main's runs on the merge commit
 	Redeliver            time.Duration // how often failed webhook deliveries are redelivered
+	Debounce             time.Duration // a PR workflow waits this long after a wake event, so a burst runs one read
 }
 
 // Config is everything one service instance needs.
@@ -56,6 +57,7 @@ type Config struct {
 	WebhookSecretFile          string
 	AppID, InstallationID      string
 	AppKeyFile                 string // tests only; the service reads the key from AppOPRef
+	GitHubCeiling              int    // SPIKE_GH_CEILING: GitHub requests per hour per process; 0 takes the client's default
 	AppOPRef                   string // "vault/item" in 1Password Connect holding app_id and private_key
 	ReviewsOPRef               string // the reviews App (posts the model review run's review); empty = no reviews App
 	AutoOPRef                  string // the tier 0 approver App (mechanical PRs only); wired, unused unless a tier 0 case exists
@@ -131,6 +133,7 @@ func Parse(args []string) (*Config, error) {
 	c.AppID = os.Getenv("SPIKE_GITHUB_APP_ID")
 	c.InstallationID = os.Getenv("SPIKE_GITHUB_INSTALLATION_ID")
 	c.AppKeyFile = os.Getenv("SPIKE_GITHUB_APP_KEY_FILE")
+	c.GitHubCeiling, _ = strconv.Atoi(os.Getenv("SPIKE_GH_CEILING"))
 	c.AppOPRef = os.Getenv("SPIKE_APP_OP_REF")
 	c.ReviewsOPRef = os.Getenv("SPIKE_REVIEWS_APP_OP_REF")
 	c.AutoOPRef = os.Getenv("SPIKE_AUTO_APP_OP_REF")
@@ -168,6 +171,7 @@ func Parse(args []string) (*Config, error) {
 		Liveness:             dur("LIVENESS", 30*time.Second),
 		ReviewWait:           dur("REVIEW_WAIT", 30*time.Minute),
 		MainWait:             dur("MAIN_WAIT", 20*time.Minute),
+		Debounce:             dur("DEBOUNCE", 3*time.Second),
 		Redeliver:            dur("REDELIVER", 60*time.Second),
 	}
 	if c.StateDir == "" {
