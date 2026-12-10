@@ -132,6 +132,35 @@ const maxAgent = 20
 
 const maxSeen = 500
 
+// budgetWaitMin and budgetWaitMax bound a read that waits on the GitHub request budget: doubling from the first,
+// and giving up after the longest total, which is more than the hour window the budget slides over.
+const (
+	budgetWaitMin = 30 * time.Second
+	budgetWaitMax = 90 * time.Minute
+)
+
+// isBudget reports whether err is the activities' retryable budget refusal.
+func isBudget(err error) bool {
+	var ae *temporal.ApplicationError
+	return err != nil && errors.As(err, &ae) && ae.Type() == wf.ErrBudget
+}
+
+// quietEvent reports whether a webhook payload already shows that it changes nothing a PR read would return: a
+// check, check suite or workflow run that has only started, on the head just read (or none), not on a queue ref.
+func quietEvent(e wf.Event, head string) bool {
+	switch e.Event {
+	case "check_run", "check_suite", "workflow_run":
+	default:
+		return false
+	}
+	switch e.Action {
+	case "created", "requested", "in_progress", "queued":
+	default:
+		return false
+	}
+	return head != "" && e.HeadSHA == head && !strings.HasPrefix(e.Branch, "gh-readonly-queue/")
+}
+
 func act(ctx workflow.Context, queue string, d time.Duration, hb time.Duration, retries int32) workflow.Context {
 	o := workflow.ActivityOptions{
 		TaskQueue:           queue,
@@ -292,6 +321,14 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 	wake := workflow.GetSignalChannel(ctx, wf.SigEvent)
 	seen := in.Seen
 	pending := 0
+	// A burst of events for one PR runs one read: the loop waits Debounce after a wake, and a pass that ended
+	// waiting on CI skips the read when everything since is a quiet event (the payload already says the state
+	// did not change). Quiet skips are bounded by Reconcile, which always reads.
+	debounce := workflow.GetVersion(ctx, "wake-debounce", workflow.DefaultVersion, 1) >= 1
+	relevant := true // an applied event may have changed what the next read shows
+	idle := false    // the last pass ended waiting on CI
+	var readAt time.Time
+	var readHead string
 	pushed := "" // the base branch a push event named since the last mergeability check
 	drain := func() {
 		for {
@@ -303,6 +340,7 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 			seen, dup = remember(seen, e.DeliveryID)
 			if !dup {
 				pending++
+				relevant = relevant || !quietEvent(e, readHead)
 				observe(e)
 				if e.Event == "push" {
 					pushed = e.Branch
@@ -326,6 +364,7 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 			seen, dup = remember(seen, e.DeliveryID)
 			if !dup {
 				pending++
+				relevant = relevant || !quietEvent(e, readHead)
 				observe(e)
 				if e.Event == "push" {
 					pushed = e.Branch
@@ -340,6 +379,16 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 	read := func() (wf.PRState, error) {
 		var st wf.PRState
 		err := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActReadPR, in.Repo, in.PR).Get(ctx, &st)
+		// The GitHub request budget frees itself as the hour slides: wait and ask again, do not fail the PR.
+		for wait, waited := budgetWaitMin, time.Duration(0); isBudget(err) && waited < budgetWaitMax &&
+			workflow.GetVersion(ctx, "budget-wait", workflow.DefaultVersion, 1) >= 1; wait = min(2*wait, 5*time.Minute) {
+			log.Warn("GitHub request budget reached; waiting", "wait", wait)
+			if serr := workflow.Sleep(ctx, wait); serr != nil {
+				return st, serr
+			}
+			waited += wait
+			err = workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActReadPR, in.Repo, in.PR).Get(ctx, &st)
+		}
 		return st, err
 	}
 
@@ -431,6 +480,18 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 	rounds := 0
 	for {
 		drain()
+		if debounce && pending > 0 && in.T.Debounce > 0 {
+			_ = workflow.Sleep(ctx, in.T.Debounce)
+			drain()
+		}
+		if debounce && idle && pending > 0 && !relevant {
+			if since := workflow.Now(ctx).Sub(readAt); since < in.T.Reconcile {
+				pending = 0
+				waitFor(in.T.Reconcile - since)
+				continue
+			}
+		}
+		idle, relevant = false, false
 		pending = 0
 		if workflow.GetInfo(ctx).GetContinueAsNewSuggested() || rounds > 300 {
 			in.Seen, in.Fixes, in.Bases, in.Reviews, in.Requeues = seen, view.Fixes, view.Bases, view.Reviews, view.Requeues
@@ -442,6 +503,7 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 		if err != nil {
 			return err
 		}
+		readAt, readHead = workflow.Now(ctx), st.HeadSHA
 		view.Life.noteState(in, st.Issue)
 		if st.Merged || !st.Open {
 			view.Stage = map[bool]string{true: "merged", false: "closed"}[st.Merged]
@@ -612,6 +674,7 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 			if workflow.Now(ctx).After(ciDeadline) {
 				return temporal.NewApplicationError("CI never finished for "+st.HeadSHA, "CITimeout")
 			}
+			idle = true
 			waitFor(in.T.Reconcile)
 			continue
 		}
