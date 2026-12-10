@@ -1,4 +1,5 @@
 {
+  "spdx": "SPDX-License-Identifier: Apache-2.0; Copyright Tony Burns",
   "rerun": {
     "min_confidence": 0.8,
     "classes": {
