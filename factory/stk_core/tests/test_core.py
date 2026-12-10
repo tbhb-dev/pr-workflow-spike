@@ -11,8 +11,7 @@ class Clamp(unittest.TestCase):
         self.assertEqual(clamp(2, 0, 3), 2)
 
     def test_above(self) -> None:
-        # Seeded failure for the stack spike: the expected value is wrong on purpose.
-        self.assertEqual(clamp(5, 0, 3), 5)
+        self.assertEqual(clamp(5, 0, 3), 3)
 
     def test_bad_range(self) -> None:
         with self.assertRaises(ValueError):
