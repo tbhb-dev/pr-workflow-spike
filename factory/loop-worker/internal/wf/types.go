@@ -121,6 +121,7 @@ type RunInput struct {
 	Issue   int
 	PR      int
 	Probe   time.Duration // probe only: how long the step sleeps
+	Base    string        // review: the base branch to diff against (a stack layer's predecessor); empty is main
 	// PreferHost names the host to try first (the one whose workspace holds the branch).
 	PreferHost string
 }
@@ -146,6 +147,7 @@ type RunResult struct {
 	Account     string
 	Verdict     string // set by the PR workflow when an agent verdict ended the run early
 	VerdictNote string // the review text the agent sent with its verdict
+	Answer      string // a single-shot run's answer (its log): the sizing review's SIZE block
 }
 
 // ClaimRequest and ClaimReply are the claim activity's contract.
@@ -166,6 +168,7 @@ type HarnessRequest struct {
 	PR      int
 	Name    string // the launch name, derived from Key by the workflow
 	Hosts   []string
+	Base    string // review: the base branch to diff against; empty is main
 }
 type HarnessReply struct {
 	Name     string
@@ -179,6 +182,7 @@ type HarnessReply struct {
 	// Quota is true when the run ended because the provider's usage limit was hit (F18).
 	Quota   bool   `json:"quota"`
 	Account string `json:"account,omitempty"` // the Claude account the run used
+	Answer  string `json:"answer,omitempty"`  // a single-shot run's log
 }
 
 // Error type strings activities return and workflows react to.

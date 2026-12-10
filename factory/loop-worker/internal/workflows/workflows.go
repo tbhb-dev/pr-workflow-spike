@@ -54,7 +54,9 @@ type PRInput struct {
 	Bases    int
 	Reviews  int
 	Requeues int
-	Life     LifeState // carried across continue-as-new
+	Life     LifeState      // carried across continue-as-new
+	Layer    *wf.StackState // the stack binding, carried across continue-as-new
+	Permit   wf.MergePermit
 }
 
 type BuildInput struct {
@@ -96,6 +98,10 @@ type PRView struct {
 	MainSHA string
 	// Life is the lifecycle timestamps (workflow.Now at each transition).
 	Life LifeState
+	// Stack: the binding, the permit, and the registration P read for its head branch.
+	Layer        *wf.StackState `json:",omitempty"`
+	Permit       wf.MergePermit
+	Registration wf.Registration
 }
 
 // MainDecision is what the workflow decided for one failed job of main's CI, and why.
@@ -213,6 +219,42 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 	// deduped by key (event type + source id + head SHA).
 	bounded := workflow.GetVersion(ctx, "bounded-waits", workflow.DefaultVersion, 1) >= 1
 	var applied []string // dedupe keys of the events already applied
+	// stk: PR stacks. A registered layer holds until its stack binds it; a bound layer reports to its stack and
+	// queues only with the stack's permit.
+	stk := workflow.GetVersion(ctx, "stack", workflow.DefaultVersion, 1) >= 1
+	stackCh := workflow.GetSignalChannel(ctx, wf.SigStackState)
+	permitCh := workflow.GetSignalChannel(ctx, wf.SigMergePermit)
+	view.Layer, view.Permit = in.Layer, in.Permit
+	var stackSeen []string
+	regDirty := true // read the registration at start, and again on opened or reopened
+	superseded, splitPending := "", false
+	applyStack := func(s wf.StackState) {
+		var dup bool
+		if stackSeen, dup = remember(stackSeen, s.MsgID); dup {
+			return
+		}
+		switch {
+		case s.Kind == "supersede":
+			superseded = s.Goal
+		case s.Kind == "bind" && view.Layer != nil && view.Layer.Stack == s.Stack:
+			view.Reactions = append(view.Reactions, fmt.Sprintf("stack %s bound layer %s again; binding kept, no stage restarted", s.Stack, s.Layer))
+		default:
+			if view.Layer == nil {
+				view.Reactions = append(view.Reactions, fmt.Sprintf("bound to stack %s as layer %d of %d (%s), base %s", s.Stack, s.Index, s.Count, s.Layer, s.Base))
+			} else if s.Kind != "bind" {
+				view.Reactions = append(view.Reactions, fmt.Sprintf("stack %s: %s for layer %s", s.Stack, s.Kind, s.Layer))
+			}
+			c := s
+			view.Layer = &c
+			splitPending = false
+		}
+	}
+	applyPermit := func(p wf.MergePermit) {
+		if p.Seq > view.Permit.Seq || p.Revision > view.Permit.Revision {
+			view.Permit = p
+			view.Reactions = append(view.Reactions, fmt.Sprintf("merge permit %d (%t) for layer %s, base %s", p.Seq, p.Grant, p.Layer, p.Base))
+		}
+	}
 	if workflow.GetVersion(ctx, "agent-signal", workflow.DefaultVersion, 1) >= 1 {
 		ach := workflow.GetSignalChannel(ctx, wf.SigAgent)
 		workflow.Go(ctx, func(gctx workflow.Context) {
@@ -289,10 +331,27 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 	pending := 0
 	pushed := "" // the base branch a push event named since the last mergeability check
 	drain := func() {
+		for stk {
+			var s wf.StackState
+			if !stackCh.ReceiveAsync(&s) {
+				break
+			}
+			applyStack(s)
+		}
+		for stk {
+			var p wf.MergePermit
+			if !permitCh.ReceiveAsync(&p) {
+				break
+			}
+			applyPermit(p)
+		}
 		for {
 			var e wf.Event
 			if !wake.ReceiveAsync(&e) {
 				return
+			}
+			if stk && e.Event == "pull_request" && (e.Action == "opened" || e.Action == "reopened") {
+				regDirty = true
 			}
 			var dup bool
 			seen, dup = remember(seen, e.DeliveryID)
@@ -314,9 +373,24 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 		defer cancel()
 		sel := workflow.NewSelector(ctx)
 		sel.AddFuture(workflow.NewTimer(tctx, d), func(workflow.Future) {})
+		if stk {
+			sel.AddReceive(stackCh, func(c workflow.ReceiveChannel, _ bool) {
+				var s wf.StackState
+				c.Receive(ctx, &s)
+				applyStack(s)
+			})
+			sel.AddReceive(permitCh, func(c workflow.ReceiveChannel, _ bool) {
+				var p wf.MergePermit
+				c.Receive(ctx, &p)
+				applyPermit(p)
+			})
+		}
 		sel.AddReceive(wake, func(c workflow.ReceiveChannel, _ bool) {
 			var e wf.Event
 			c.Receive(ctx, &e)
+			if stk && e.Event == "pull_request" && (e.Action == "opened" || e.Action == "reopened") {
+				regDirty = true
+			}
 			var dup bool
 			seen, dup = remember(seen, e.DeliveryID)
 			if !dup {
@@ -407,7 +481,8 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 	verdictAt := map[string]string{} // head SHA -> verdict kind from an agent run
 	noteAt := map[string]string{}    // head SHA -> the review run's own note, the fix brief when GitHub holds no CHANGES_REQUESTED body
 
-	var lastHead string
+	var lastHead, lastBase string
+	freeReview := false
 	var ciDeadline time.Time
 	var queuedAt time.Time
 	rounds := 0
@@ -417,6 +492,7 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 		if workflow.GetInfo(ctx).GetContinueAsNewSuggested() || rounds > 300 {
 			in.Seen, in.Fixes, in.Bases, in.Reviews, in.Requeues = seen, view.Fixes, view.Bases, view.Reviews, view.Requeues
 			in.Life = view.Life
+			in.Layer, in.Permit = view.Layer, view.Permit
 			return workflow.NewContinueAsNewError(ctx, PR, in)
 		}
 		rounds++
@@ -425,7 +501,23 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 			return err
 		}
 		view.Life.noteState(in, st.Issue)
+		if stk {
+			hold, end, herr := stackGate(ctx, in, &view, st, &regDirty, superseded, splitPending)
+			if herr != nil {
+				return herr
+			}
+			if end {
+				return nil
+			}
+			if hold {
+				waitFor(in.T.Reconcile)
+				continue
+			}
+		}
 		if st.Merged || !st.Open {
+			if stk && view.Layer != nil {
+				layerReport(ctx, in, &view, st, map[bool]string{true: "merged", false: "closed"}[st.Merged])
+			}
 			view.Stage = map[bool]string{true: "merged", false: "closed"}[st.Merged]
 			stageChanged(ctx, in, &view)
 			if st.Merged && workflow.GetVersion(ctx, "main-step", workflow.DefaultVersion, 1) >= 1 {
@@ -456,7 +548,24 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 			lastHead = st.HeadSHA
 			view.Head = st.HeadSHA
 			ciDeadline = workflow.Now(ctx).Add(in.T.CIWait)
+			if stk && view.Layer != nil {
+				layerReport(ctx, in, &view, st, "progress")
+			}
 		}
+		if stk && view.Layer != nil && lastBase != "" && st.BaseRef != lastBase {
+			// A base change at the same head: keep the verdict only if GitHub kept the approval; otherwise one
+			// re-review that is not a round, after CI has run against the new base.
+			note(fmt.Sprintf("base %s -> %s at head %s; approval at head after the change: %t", lastBase, st.BaseRef, short(st.HeadSHA), st.ApprovedAtHead))
+			if !st.ApprovedAtHead {
+				delete(verdictAt, st.HeadSHA)
+				freeReview = true
+			}
+			ciDeadline = workflow.Now(ctx).Add(in.T.CIWait)
+			lastBase = st.BaseRef
+			waitFor(time.Minute) // let the edited event's CI start before the next read
+			continue
+		}
+		lastBase = st.BaseRef
 
 		switch {
 		case st.InQueue:
@@ -532,7 +641,7 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 
 		// A base that moved under us: merge it in before spending a review on a stale head. `behind` alone is
 		// not a conflict: the merge queue tests the merge itself.
-		if st.MergeableState == "dirty" || (!mq && st.MergeableState == "behind") {
+		if (st.MergeableState == "dirty" || (!mq && st.MergeableState == "behind")) && !(stk && view.Layer != nil && st.BaseRef != "main") {
 			if view.Bases >= 3 {
 				return temporal.NewApplicationError("base merge limit", "BaseMergeLimit")
 			}
@@ -649,13 +758,27 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 			if view.Reviews >= 6 {
 				return temporal.NewApplicationError("review limit", "ReviewLimit")
 			}
-			view.Reviews++
+			if freeReview {
+				freeReview = false
+				note("re-review after a base change at an unchanged head; not a round")
+			} else {
+				view.Reviews++
+			}
 			view.Stage = "review"
 			stageChanged(ctx, in, &view)
-			res, err := run(wf.RunInput{
+			rin := wf.RunInput{
 				Key: fmt.Sprintf("%s/%d/review/%d-%s", in.Repo, in.PR, nextRun(), ep), Repo: in.Repo,
 				Profile: wf.ProfileReview, Branch: st.HeadRef,
-			})
+			}
+			if stk {
+				rin.Base, rin.Brief = reviewStackBrief(ctx, in, &view, st)
+			}
+			res, err := run(rin)
+			if stk && view.Layer == nil && res.Verdict == wf.VerdictRequestChanges {
+				if cut := ParseCut(res.VerdictNote, "SPLIT:"); len(cut) >= 2 {
+					splitPending = requestSplit(ctx, in, &view, st, cut, res.Key, ep)
+				}
+			}
 			if res.Verdict != "" {
 				verdictAt[st.HeadSHA] = res.Verdict
 				noteAt[st.HeadSHA] = res.VerdictNote
@@ -699,6 +822,15 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 			continue
 		}
 
+		// A stack layer queues only with the stack's permit, naming this layer, on the default base.
+		if stk && view.Layer != nil && !(view.Permit.Grant && view.Permit.Layer == view.Layer.Layer && st.BaseRef == view.Permit.Base && st.BaseRef == "main") {
+			if view.Stage != "dependency_hold" {
+				view.Stage = "dependency_hold"
+				stageChanged(ctx, in, &view)
+			}
+			waitFor(in.T.Reconcile)
+			continue
+		}
 		// Approved at the head, CI green, mergeable: through the queue.
 		view.Stage = "merge"
 		stageChanged(ctx, in, &view)
@@ -930,11 +1062,12 @@ func Run(ctx workflow.Context, in RunWFInput) (wf.RunResult, error) {
 		ropts := act(ctx, runs, in.T.RunDeadline, in.T.HeartbeatTimeout, 8)
 		ropts = workflow.WithScheduleToStartTimeout(ropts, in.T.RunScheduleToStart)
 		switch r.Profile {
-		case wf.ProfileBuild, wf.ProfileFix, wf.ProfileReview:
+		case wf.ProfileBuild, wf.ProfileFix, wf.ProfileReview, wf.ProfileSizing:
 			var hr wf.HarnessReply
 			err = workflow.ExecuteActivity(ropts, wf.ActRunHarness, wf.HarnessRequest{
-				Key: r.Key, Repo: r.Repo, Profile: r.Profile, Branch: r.Branch, Brief: r.Brief, PR: r.PR, Name: LaunchName(r.Key), Hosts: in.Hosts,
+				Key: r.Key, Repo: r.Repo, Profile: r.Profile, Branch: r.Branch, Brief: r.Brief, PR: r.PR, Name: LaunchName(r.Key), Hosts: in.Hosts, Base: r.Base,
 			}).Get(ctx, &hr)
+			res.Answer = hr.Answer
 			res.Launch, res.ExitCode, res.Branch, res.Detail = hr.Name, hr.ExitCode, hr.Branch, hr.Raw
 			res.Launched, res.Quota, res.Account = hr.Launched, hr.Quota, hr.Account
 			res.Ended = err == nil
@@ -993,7 +1126,7 @@ func Build(ctx workflow.Context, in BuildInput) (wf.RunResult, error) {
 		temporal.NewSearchAttributeKeyString(wf.SARepo).ValueSet(in.Repo),
 		temporal.NewSearchAttributeKeyString(wf.SALoop).ValueSet("build"),
 		temporal.NewSearchAttributeKeyString(wf.SAStage).ValueSet("build"))
-	var issue struct{ Title, Body string }
+	var issue wf.IssueInfo
 	if err := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActReadIssue, in.Repo, in.Issue).Get(ctx, &issue); err != nil {
 		return wf.RunResult{}, err
 	}
@@ -1020,6 +1153,17 @@ func Build(ctx workflow.Context, in BuildInput) (wf.RunResult, error) {
 		if res.Branch == "" {
 			last = temporal.NewApplicationError("the build run reported no branch: "+res.Detail, "run_failed")
 			continue
+		}
+		// Size gate before publication: an oversized head goes to a sizing review on another model; SPLIT records the
+		// cut and hands it to a stack, OVERRIDE publishes the single PR.
+		if workflow.GetVersion(ctx, "stack-build", workflow.DefaultVersion, 1) >= 1 {
+			split, err := sizeGate(ctx, in, issue, &res)
+			if err != nil {
+				return res, err // the gate's own fault: no second build of the same issue
+			}
+			if split {
+				return res, nil
+			}
 		}
 		// The author opens the PR. The pull_request event then starts the PR workflow through the router.
 		setStage(ctx, "open_pr")

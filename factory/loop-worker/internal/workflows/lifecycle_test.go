@@ -126,6 +126,7 @@ func TestReadyToDoneRecordedOnceFromReady(t *testing.T) {
 		env.RegisterActivityWithOptions(f.Comment, activity.RegisterOptions{Name: wf.ActComment})
 		env.RegisterActivityWithOptions(f.ReadMainCI, activity.RegisterOptions{Name: wf.ActReadMainCI})
 		env.RegisterActivityWithOptions(f.CloseIssue, activity.RegisterOptions{Name: wf.ActCloseIssue})
+		env.RegisterActivityWithOptions(f.ReadRegistration, activity.RegisterOptions{Name: wf.ActReadRegistration})
 		env.OnWorkflow(Run, mock.Anything, mock.Anything).Return(wf.RunResult{}, nil)
 		if withMeta {
 			ready := env.Now().Add(-90 * time.Minute).UnixMilli()

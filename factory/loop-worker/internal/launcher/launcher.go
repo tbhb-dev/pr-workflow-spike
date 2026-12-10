@@ -41,6 +41,8 @@ type Spec struct {
 
 // ProfileTriage is the run kind that classifies one failure: a Haiku-class, single-shot, read-only run.
 const (
+	// ProfileSizing is the stack's sizing review: single-shot and read-only like triage, at the build's head.
+	ProfileSizing = "sizing"
 	ProfileTriage = "triage"
 	TriageModel   = "claude-haiku-5-5"
 )
