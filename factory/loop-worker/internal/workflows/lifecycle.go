@@ -82,6 +82,7 @@ func lifeCount(ctx workflow.Context, name string, tags map[string]string) {
 // stageChanged sets the stage search attribute and reports the lifecycle transition the new stage means.
 func stageChanged(ctx workflow.Context, in PRInput, view *PRView) {
 	setStage(ctx, view.Stage)
+	markProgress(ctx)
 	l := &view.Life
 	now := workflow.Now(ctx).UnixMilli()
 	once := func(stage string, fn func()) {
