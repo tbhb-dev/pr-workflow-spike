@@ -130,7 +130,8 @@ func TestBudgetRefusalGivesUpAfterTheLongestWait(t *testing.T) {
 }
 
 // V1: a replayed burst of 1,400 deliveries over six PRs, with the budget refusing a stretch of reads in the
-// middle, fails no workflow, and reads far less than once per delivery.
+// middle, fails no workflow, and reads far less than once per delivery. Events come in clumps, as one CI job
+// emits them.
 func TestReplayedBurstFailsNoWorkflow(t *testing.T) {
 	const prs, deliveries = 6, 1400
 	var reads, refused atomic.Int64
@@ -140,7 +141,7 @@ func TestReplayedBurstFailsNoWorkflow(t *testing.T) {
 		env := newEnv(t, f)
 		env.OnActivity(wf.ActReadPR, mock.Anything, mock.Anything, mock.Anything).Return(func(context.Context, string, int) (wf.PRState, error) {
 			n := reads.Add(1)
-			if n > 400 && n <= 430 { // the budget is out for a stretch
+			if n > 60 && n <= 90 { // the budget is out for a stretch
 				refused.Add(1)
 				return wf.PRState{}, temporal.NewApplicationError("request budget: ceiling", wf.ErrBudget)
 			}
@@ -160,7 +161,7 @@ func TestReplayedBurstFailsNoWorkflow(t *testing.T) {
 		for i := 0; i < per; i++ {
 			k := kinds[(i*7+p)%len(kinds)]
 			e := ev(p*10000+i, k.event, k.action, "h1")
-			env.RegisterDelayedCallback(func() { env.SignalWorkflow(wf.SigEvent, e) }, time.Duration(i)*8*time.Second) // 30 minutes
+			env.RegisterDelayedCallback(func() { env.SignalWorkflow(wf.SigEvent, e) }, time.Duration(i/8)*40*time.Second+time.Duration(i%8)*150*time.Millisecond) // a CI job emits 8 events within 1.2 s; one job per 40 s
 		}
 		env.RegisterDelayedCallback(func() { over.Store(true); env.SignalWorkflow(wf.SigEvent, ev(99999, "check_suite", "completed", "h1")) }, 40*time.Minute)
 		env.ExecuteWorkflow(PR, burstT())
@@ -171,8 +172,8 @@ func TestReplayedBurstFailsNoWorkflow(t *testing.T) {
 	if refused.Load() == 0 {
 		t.Fatal("the test never exercised a refusal")
 	}
-	if reads.Load() >= deliveries/2 {
-		t.Fatalf("reads = %d for %d deliveries, want under half", reads.Load(), deliveries)
+	if reads.Load() >= deliveries/4 {
+		t.Fatalf("reads = %d for %d deliveries, want under a quarter", reads.Load(), deliveries)
 	}
 	t.Logf("%d deliveries, %d reads (%d refused and waited out)", deliveries, reads.Load(), refused.Load())
 }
