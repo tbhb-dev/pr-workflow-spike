@@ -97,8 +97,16 @@ func main() {
 	}
 	if *asJSON {
 		_ = rep.JSON(os.Stdout)
+		if rep.Failed() {
+			fmt.Fprintln(os.Stderr, "spike-sli: metrics and events disagree beyond the tolerance ("+rep.Tolerance+")")
+			os.Exit(1)
+		}
 		return
 	}
 	rep.Print(os.Stdout)
 	fmt.Printf("(%d files read, %d bad lines)\n", d.Files, d.BadLines)
+	if rep.Failed() {
+		fmt.Fprintln(os.Stderr, "spike-sli: metrics and events disagree beyond the tolerance ("+rep.Tolerance+")")
+		os.Exit(1)
+	}
 }

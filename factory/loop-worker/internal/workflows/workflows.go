@@ -937,6 +937,7 @@ func Run(ctx workflow.Context, in RunWFInput) (wf.RunResult, error) {
 				lr = "failed"
 			}
 			lifeCount(ctx, "spike_launch_total", map[string]string{"repo": r.Repo, "result": lr})
+			lifeEvent(ctx, r.Repo, 0, r.PR, "", "launch", workflow.Now(ctx).UnixMilli(), "result", lr) // the reader checks the counter against these
 			if errors.As(err, &ae) && ae.Type() == wf.ErrLaunchRefused {
 				// F17: a launch refusal that retrying cannot fix. No agent ran; say why and stop here.
 				res.LaunchError, res.Launched, res.Ended = ae.Message(), false, false

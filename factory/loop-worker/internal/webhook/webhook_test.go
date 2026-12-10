@@ -27,3 +27,15 @@ func TestReduceDequeuedReason(t *testing.T) {
 		t.Fatalf("%+v", ev)
 	}
 }
+
+// The restart label on a PR reduces to the signal the router looks for; a /restart comment reduces to nothing.
+func TestReduceRestartControls(t *testing.T) {
+	lab, _ := Reduce("d", "pull_request", []byte(`{"action":"labeled","label":{"name":"restart"},"repository":{"full_name":"o/r"},"pull_request":{"number":7,"head":{"sha":"h","ref":"agent/x"}}}`))
+	if lab.Label != "restart" || lab.PR != 7 {
+		t.Fatalf("%+v", lab)
+	}
+	cm, _ := Reduce("d", "issue_comment", []byte(`{"action":"created","comment":{"body":"/restart"},"repository":{"full_name":"o/r"},"issue":{"number":7,"pull_request":{}}}`))
+	if cm.Event != "issue_comment" || cm.Label != "" {
+		t.Fatalf("%+v", cm)
+	}
+}

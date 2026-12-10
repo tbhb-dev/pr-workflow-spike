@@ -52,14 +52,31 @@ func (r *Router) Handle(ctx context.Context, ev wf.Event) (string, error) {
 	return "ignored", nil
 }
 
+// restartRequested starts a PR workflow after the last execution ended: the restart label on the PR (it needs
+// triage rights) or a reopened PR. A comment cannot, as it carries neither the branch nor a trusted author.
+func restartRequested(ev wf.Event) bool {
+	return ev.Event == "pull_request" && (ev.Action == "reopened" || (ev.Action == "labeled" && ev.Label == wf.LabelRestart))
+}
+
 func (r *Router) toPR(ctx context.Context, ev wf.Event) (string, error) {
 	id := workflows.PRID(ev.Repo, ev.PR)
-	if ev.Event == "pull_request" && lifecycle[ev.Action] {
+	restart := restartRequested(ev)
+	if restart || (ev.Event == "pull_request" && lifecycle[ev.Action]) {
+		// Only a restart may start a second execution; any other lifecycle event signals a running one, starts
+		// the first, and is refused once the workflow has ended.
+		reuse := enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE
+		if restart {
+			reuse = enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE
+		}
 		_, err := r.TC.SignalWithStartWorkflow(ctx, id, wf.SigEvent, ev, client.StartWorkflowOptions{
 			ID: id, TaskQueue: "loops",
 			WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
-			WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE,
+			WorkflowIDReusePolicy:    reuse,
 		}, workflows.PR, workflows.PRInput{Repo: ev.Repo, PR: ev.PR, T: r.T, Hosts: r.Hosts, Class: r.Class})
+		var started *serviceerror.WorkflowExecutionAlreadyStarted
+		if errors.As(err, &started) {
+			return "finished " + id + " (not restarted)", nil
+		}
 		return "signal_with_start " + id, err
 	}
 	err := r.TC.SignalWorkflow(ctx, id, "", wf.SigEvent, ev)
