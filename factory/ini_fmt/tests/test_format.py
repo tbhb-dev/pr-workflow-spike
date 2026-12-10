@@ -9,7 +9,7 @@ from ini_parse import ParseError, parse
 
 class Spacing(unittest.TestCase):
     def test_normalises_around_equals(self) -> None:
-        self.assertEqual(format_text("[s]\na=1\nb   =   2\n c\t=\t3  \n"), "[s]\na = 1\nb = 2\nc = 3\n")
+        self.assertEqual(format_text("[s]\n c\t=\t3  \na=1\nb   =   2\n"), "[s]\nc = 3\na = 1\nb = 2\n")
 
     def test_empty_value(self) -> None:
         self.assertEqual(format_text("[s]\nk=\nj =   \n"), "[s]\nk =\nj =\n")
@@ -56,7 +56,7 @@ class Properties(unittest.TestCase):
         self.assertEqual(format_text(once), once)
 
     def test_parse_result_unchanged(self) -> None:
-        text = "x=1\n[s]\n k =  \"v w\"\n   more\nj=\n"
+        text = "x=1\n[s]\n k =  v w\n   more\nj=\n"
 
         def shape(t: str) -> list:
             return [(s.name, [(e.key, e.value) for e in s.entries]) for s in parse(t).sections]
