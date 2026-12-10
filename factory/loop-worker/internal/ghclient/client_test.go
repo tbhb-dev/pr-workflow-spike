@@ -560,3 +560,33 @@ func TestGetPRAndChecks(t *testing.T) {
 		t.Fatal("bad repo accepted")
 	}
 }
+
+// A refusal says when the budget frees up, and a Count under the context sees only the requests sent.
+func TestBudgetRetryAfterAndCount(t *testing.T) {
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{}`) }, func(o *Options) { o.Ceiling = 2 })
+	ctx, n := WithCount(context.Background())
+	f.c.REST(ctx, "GET", "/a", nil)
+	f.clk.t = f.clk.t.Add(20 * time.Minute)
+	f.c.REST(ctx, "GET", "/b", nil)
+	_, err := f.c.REST(ctx, "GET", "/c", nil)
+	var be *BudgetError
+	if !errors.As(err, &be) {
+		t.Fatalf("want a budget refusal, got %v", err)
+	}
+	if be.RetryAfter != 40*time.Minute {
+		t.Fatalf("RetryAfter = %v, want 40m (the first request leaves the hour then)", be.RetryAfter)
+	}
+	if n.N() != 2 {
+		t.Fatalf("count = %d, want 2 (the refused request is not sent)", n.N())
+	}
+	if _, other := WithCount(context.Background()); other.N() != 0 {
+		t.Fatal("a fresh count starts at 0")
+	}
+}
+
+func TestDefaultCeilingIsRaised(t *testing.T) {
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{}`) }, nil)
+	if _, ceil, _ := f.c.Budget(); ceil != 2400 {
+		t.Fatalf("default ceiling = %d, want 2400", ceil)
+	}
+}
