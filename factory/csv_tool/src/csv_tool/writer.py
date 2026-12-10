@@ -17,7 +17,11 @@ def write_csv(header: Sequence[str], rows: Iterable[Sequence[str]], delimiter: s
     """Return header and rows as CSV text, one \n-terminated line per record.
 
     An empty single-field record is written as "" so it is not a blank line.
+
+    Raises ValueError if delimiter is not one character other than a quote, CR or LF.
     """
+    if len(delimiter) != 1 or delimiter in '"\r\n':
+        raise ValueError(f"invalid delimiter: {delimiter!r}")
     lines = []
     for record in [header, *rows]:
         if len(record) == 1 and record[0] == "":

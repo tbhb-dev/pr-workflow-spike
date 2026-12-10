@@ -70,6 +70,11 @@ class RoundTrip(unittest.TestCase):
         t = read_csv(write_csv(["a"], [[""], ["x"]]))
         self.assertEqual(t.rows, [[""], ["x"]])
 
+    def test_invalid_delimiter(self) -> None:
+        for bad in ('"', "ab", "", "\n", "\r"):
+            with self.assertRaises(ValueError):
+                write_csv(["a"], [], bad)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -88,6 +88,13 @@ class Reformat(Cli):
         )
         self.assertEqual((code, out), (0, 'a,b\n1,"x,y"\n'))
 
+    def test_bad_out_delimiter(self) -> None:
+        path = self.write("a,b\n1,2\n")
+        for bad in ('"', "ab", ""):
+            code, out, err = self.run_main("reformat", path, "--out-delimiter", bad)
+            self.assertEqual((code, out), (2, ""), bad)
+            self.assertIn("invalid delimiter", err)
+
     def test_malformed(self) -> None:
         code, _, err = self.run_main("reformat", self.write('a\nx"y\n'))
         self.assertEqual(code, 2)

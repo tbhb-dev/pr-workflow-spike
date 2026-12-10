@@ -44,7 +44,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"csv_tool: {e}", file=sys.stderr)
         return 2
     if args.command == "reformat":
-        out = write_csv(table.header, table.rows, args.out_delimiter or args.delimiter)
+        out_delim = args.delimiter if args.out_delimiter is None else args.out_delimiter
+        try:
+            out = write_csv(table.header, table.rows, out_delim)
+        except ValueError as e:
+            print(f"csv_tool: {e}", file=sys.stderr)
+            return 2
         sys.stdout.write(out)
         return 0
     types: dict[str, str] = {}
