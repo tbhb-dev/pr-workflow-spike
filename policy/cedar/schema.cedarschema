@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Tony Burns
+
+// Typed schema for the four policy-engine kinds. Every kind uses its own actions and context.
+
+entity Run { spiffe: String, kind: String, pr: Long, branch: String, head_sha: String };
+entity Target { pr: Long, branch: String, head_sha: String };
+entity Service;
+entity Subject;
+entity Path { path: String };
+
+// authz
+action report_verdict, push, read_review appliesTo { principal: Run, resource: Target, context: {} };
+
+// tier: path facts, then the tier-0 question
+action path_doc, path_never appliesTo { principal: Service, resource: Path, context: {} };
+action tier0 appliesTo {
+    principal: Service,
+    resource: Subject,
+    context: { path_count: Long, all_doc_paths: Bool, any_never_paths: Bool, lines: Long, needs_model_review: Bool }
+};
+
+// merge
+action merge appliesTo {
+    principal: Service,
+    resource: Subject,
+    context: {
+        head_sha: String, ci_conclusion: String, ci_head_sha: String,
+        maker_run_id: String, maker_model: String,
+        review_verdict: String, review_head_sha: String, review_run_id: String, review_model: String,
+        tier0: Bool, app_approved_head_sha: String
+    }
+};
+
+// rerun: one action per outcome; exactly one may be permitted
+action outcome_rerun, outcome_fix_run, outcome_fix_forward, outcome_incident, outcome_none appliesTo {
+    principal: Service,
+    resource: Subject,
+    context: { class: String, source: String, confidence: __cedar::decimal, prior_attempts: Long, main_same_class: Long, on_main: Bool }
+};
