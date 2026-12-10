@@ -55,6 +55,7 @@ type PRInput struct {
 	Reviews  int
 	Requeues int
 	Life     LifeState // carried across continue-as-new
+	Load     bool      // load mode: every run this PR starts carries it
 }
 
 type BuildInput struct {
@@ -66,6 +67,7 @@ type BuildInput struct {
 	T       config.Timeouts
 	Hosts   []string
 	Class   string
+	Load    bool  // load mode (from the issue read at admission)
 	ReadyMs int64 // when the issue became Ready (Intake start), for the lifecycle report
 }
 
@@ -341,6 +343,7 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 	// run starts a run child, notes it in the view, and (for a review, after the agent-react version) lets
 	// an agent verdict end it early.
 	run := func(ri wf.RunInput) (wf.RunResult, error) {
+		ri.Load = in.Load
 		view.Active = ri.Key
 		defer func() { view.Active = "" }()
 		var res wf.RunResult
@@ -933,7 +936,7 @@ func Run(ctx workflow.Context, in RunWFInput) (wf.RunResult, error) {
 		case wf.ProfileBuild, wf.ProfileFix, wf.ProfileReview:
 			var hr wf.HarnessReply
 			err = workflow.ExecuteActivity(ropts, wf.ActRunHarness, wf.HarnessRequest{
-				Key: r.Key, Repo: r.Repo, Profile: r.Profile, Branch: r.Branch, Brief: r.Brief, PR: r.PR, Name: LaunchName(r.Key), Hosts: in.Hosts,
+				Key: r.Key, Repo: r.Repo, Profile: r.Profile, Branch: r.Branch, Brief: r.Brief, PR: r.PR, Name: LaunchName(r.Key), Hosts: in.Hosts, Load: r.Load,
 			}).Get(ctx, &hr)
 			res.Launch, res.ExitCode, res.Branch, res.Detail = hr.Name, hr.ExitCode, hr.Branch, hr.Raw
 			res.Launched, res.Quota, res.Account = hr.Launched, hr.Quota, hr.Account
@@ -993,7 +996,10 @@ func Build(ctx workflow.Context, in BuildInput) (wf.RunResult, error) {
 		temporal.NewSearchAttributeKeyString(wf.SARepo).ValueSet(in.Repo),
 		temporal.NewSearchAttributeKeyString(wf.SALoop).ValueSet("build"),
 		temporal.NewSearchAttributeKeyString(wf.SAStage).ValueSet("build"))
-	var issue struct{ Title, Body string }
+	var issue struct {
+		Title, Body string
+		Load        bool
+	}
 	if err := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActReadIssue, in.Repo, in.Issue).Get(ctx, &issue); err != nil {
 		return wf.RunResult{}, err
 	}
@@ -1008,7 +1014,7 @@ func Build(ctx workflow.Context, in BuildInput) (wf.RunResult, error) {
 		cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{WorkflowID: RunID(key), TaskQueue: "loops"})
 		res = wf.RunResult{}
 		if err := workflow.ExecuteChildWorkflow(cctx, Run, RunWFInput{
-			Run: wf.RunInput{Key: key, Repo: in.Repo, Profile: wf.ProfileBuild, Brief: brief, Issue: in.Issue},
+			Run: wf.RunInput{Key: key, Repo: in.Repo, Profile: wf.ProfileBuild, Brief: brief, Issue: in.Issue, Load: issue.Load},
 			T:   in.T, Hosts: in.Hosts, Class: in.Class,
 		}).Get(ctx, &res); err != nil {
 			if ctx.Err() != nil { // the issue stopped being Ready: do not start another attempt

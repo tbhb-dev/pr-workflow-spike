@@ -161,7 +161,7 @@ func Intake(ctx workflow.Context, in IntakeInput) (string, error) {
 	var buildErr error
 	fut := workflow.ExecuteChildWorkflow(workflow.WithChildOptions(bctx, workflow.ChildWorkflowOptions{
 		WorkflowID: BuildID(in.Repo, in.Issue, in.Attempt), TaskQueue: "loops",
-	}), Build, BuildInput{Repo: in.Repo, Issue: in.Issue, Attempt: in.Attempt, T: in.T, Hosts: in.Hosts, Class: in.Class, ReadyMs: readyMs})
+	}), Build, BuildInput{Repo: in.Repo, Issue: in.Issue, Attempt: in.Attempt, T: in.T, Hosts: in.Hosts, Class: in.Class, ReadyMs: readyMs, Load: iss.Load})
 	workflow.Go(ctx, func(gctx workflow.Context) {
 		buildErr = fut.Get(gctx, &res)
 		buildDone = true
