@@ -62,7 +62,7 @@ func newLauncher(cfg *config.Config, gh *ghclient.Client) (launcher.Launcher, er
 // newGitHub builds the in-process GitHub client acting as the spike's own App. The App's key is read from
 // 1Password Connect now (SPIKE_APP_OP_REF) and kept in memory; nothing writes it to disk.
 func newGitHub(ctx context.Context, cfg *config.Config) (*ghclient.Client, error) {
-	o := ghclient.Options{AppID: cfg.AppID, InstallationID: cfg.InstallationID, KeyFile: cfg.AppKeyFile, Repo: cfg.Repo}
+	o := ghclient.Options{AppID: cfg.AppID, InstallationID: cfg.InstallationID, KeyFile: cfg.AppKeyFile, Repo: cfg.Repo, Ceiling: cfg.GitHubCeiling}
 	return newGitHubApp(ctx, cfg, o, cfg.AppOPRef)
 }
 
@@ -292,6 +292,7 @@ func reportStatus(ctx context.Context, cfg *config.Config, bus *events.Bus, t *l
 // pinned to the build they started on, new ones start on the deployment's current version. Without a build id
 // the worker is unversioned (a drainer for workflows that started before versioning).
 func workerOpts(cfg *config.Config, o worker.Options) worker.Options {
+	o.Interceptors = append(o.Interceptors, &activities.GitHubInterceptor{})
 	if cfg.BuildID != "" {
 		o.DeploymentOptions = worker.DeploymentOptions{
 			UseVersioning:             true,

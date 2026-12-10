@@ -19,11 +19,14 @@
 //     (SecretRefused) and nothing is sent.
 //   - Budget: requests per rolling hour are counted; a request past the
 //     ceiling, or sent while the last x-ratelimit-remaining is below the
-//     floor, is refused with a non-retryable BudgetError before it is sent.
+//     floor, is refused with a BudgetError before it is sent. The error says
+//     when the budget frees up (RetryAfter); the client never retries it
+//     itself. A request sent under WithCount is also added to that Count.
 //   - Tokens and keys are never printed, logged or put in an error.
 //
-// SecretRefused and BudgetError are non-retryable: a caller running under a
-// retrying scheduler should map them to a non-retryable failure.
+// SecretRefused is non-retryable. A BudgetError clears by itself, so a caller
+// running under a retrying scheduler should retry it after RetryAfter, not at
+// its ordinary backoff.
 package ghclient
 
 import (
@@ -64,7 +67,10 @@ type SecretRefused struct{ Reason string }
 func (e *SecretRefused) Error() string { return "write refused: " + e.Reason }
 
 // BudgetError means the request budget refused the request; nothing was sent.
-type BudgetError struct{ Reason string }
+type BudgetError struct {
+	Reason     string
+	RetryAfter time.Duration // when the budget frees up: the oldest request leaves the hour, or the quota resets
+}
 
 func (e *BudgetError) Error() string { return "request budget: " + e.Reason }
 
@@ -86,7 +92,10 @@ type Options struct {
 	MaxWait  time.Duration // default 5m
 	MemoTTL  time.Duration // default 10s
 
-	Ceiling int // requests per rolling hour; default 1200
+	// Ceiling is requests per rolling hour. The default is 2400: one App installation has 5000 an hour on
+	// GitHub's side, the edge and the worker are separate processes with a ceiling each, and Floor guards the
+	// real quota, so two processes at the ceiling stay under it.
+	Ceiling int
 	Floor   int // refuse when the last x-ratelimit-remaining is below this; default 1000
 
 	Scanner Scanner                                          // default: the fixed gitleaks scanner
@@ -142,7 +151,7 @@ func New(o Options) (*Client, error) {
 		o.MemoTTL = 10 * time.Second
 	}
 	if o.Ceiling == 0 {
-		o.Ceiling = 1200
+		o.Ceiling = 2400
 	}
 	if o.Floor == 0 {
 		o.Floor = 1000
@@ -216,10 +225,12 @@ func (c *Client) reserve() error {
 	defer c.mu.Unlock()
 	c.prune()
 	if len(c.sent) >= c.opt.Ceiling {
-		return &BudgetError{fmt.Sprintf("%d requests in the last hour reached the ceiling of %d", len(c.sent), c.opt.Ceiling)}
+		return &BudgetError{fmt.Sprintf("%d requests in the last hour reached the ceiling of %d", len(c.sent), c.opt.Ceiling),
+			max(time.Second, c.sent[0].Add(time.Hour).Sub(c.now()))}
 	}
 	if c.remaining >= 0 && c.remaining < c.opt.Floor && c.now().Before(c.resetAt) {
-		return &BudgetError{fmt.Sprintf("x-ratelimit-remaining %d is below the floor of %d", c.remaining, c.opt.Floor)}
+		return &BudgetError{fmt.Sprintf("x-ratelimit-remaining %d is below the floor of %d", c.remaining, c.opt.Floor),
+			max(time.Second, c.resetAt.Sub(c.now()))}
 	}
 	c.sent = append(c.sent, c.now())
 	return nil
@@ -230,6 +241,7 @@ func (c *Client) send(ctx context.Context, method, path string, payload []byte) 
 	if err := c.reserve(); err != nil {
 		return 0, nil, nil, err
 	}
+	countOf(ctx)
 	tok, err := c.auth.Token(ctx)
 	if err != nil {
 		return 0, nil, nil, err
