@@ -51,8 +51,7 @@ func TestFinishedPRIsOnlyRestartedOnRequest(t *testing.T) {
 		{"labeled other", pr("labeled", "bug"), enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE, false},
 		{"synchronize", pr("synchronize", ""), enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE, false},
 		{"restart label", pr("labeled", wf.LabelRestart), enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE, true},
-		{"restart comment", wf.Event{Event: "issue_comment", Action: "created", Repo: "o/r", PR: 7, Command: wf.LabelRestart},
-			enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE, true},
+		{"reopened", pr("reopened", ""), enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

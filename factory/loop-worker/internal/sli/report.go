@@ -485,7 +485,7 @@ func (r *Report) Print(w io.Writer) {
 	tw.Flush()
 	fmt.Fprintf(w, "tolerance for metric vs event agreement: %s; launch_success from events: %d/%d\n", r.Tolerance, r.LaunchEvents[0], r.LaunchEvents[1])
 	fmt.Fprintln(w, "(histogram quantiles are interpolated inside buckets; event quantiles are exact)")
-	for _, l := range [][]string{r.Disagree, r.Failures[len(r.Disagree):], r.Dups, r.Incompl, r.Warnings, r.Notes} {
+	for _, l := range [][]string{r.Failures, r.Dups, r.Incompl, r.Warnings, r.Notes} {
 		for _, s := range l {
 			fmt.Fprintln(w, s)
 		}

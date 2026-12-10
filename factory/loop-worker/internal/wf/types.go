@@ -247,7 +247,7 @@ type IssueInfo struct {
 	Labels []string
 }
 
-// LabelRestart on a PR (or a "/restart" comment on it) starts a new PR workflow execution after the last one ended.
+// LabelRestart on a PR starts a new PR workflow execution after the last one ended.
 const LabelRestart = "restart"
 
 // LabelReady is the label that makes an issue Ready; the Intake trigger.

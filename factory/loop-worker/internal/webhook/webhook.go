@@ -235,9 +235,6 @@ func Reduce(id, event string, body []byte) (wf.Event, error) {
 		}
 	case p.Issue != nil:
 		ev.PR = p.Issue.Number
-		if p.Comment != nil && strings.TrimSpace(p.Comment.Body) == "/restart" && p.Action == "created" {
-			ev.Command = wf.LabelRestart
-		}
 	case event == "push":
 		ev.Branch, ev.HeadSHA = strings.TrimPrefix(p.Ref, "refs/heads/"), p.After
 	}

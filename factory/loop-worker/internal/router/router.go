@@ -52,11 +52,10 @@ func (r *Router) Handle(ctx context.Context, ev wf.Event) (string, error) {
 	return "ignored", nil
 }
 
-// restartRequested is the one thing that starts a PR workflow after the last execution ended: the restart label
-// on the PR, or a "/restart" comment.
+// restartRequested starts a PR workflow after the last execution ended: the restart label on the PR (it needs
+// triage rights) or a reopened PR. A comment cannot, as it carries neither the branch nor a trusted author.
 func restartRequested(ev wf.Event) bool {
-	return (ev.Event == "pull_request" && ev.Action == "labeled" && ev.Label == wf.LabelRestart) ||
-		(ev.Event == "issue_comment" && ev.Command == wf.LabelRestart)
+	return ev.Event == "pull_request" && (ev.Action == "reopened" || (ev.Action == "labeled" && ev.Label == wf.LabelRestart))
 }
 
 func (r *Router) toPR(ctx context.Context, ev wf.Event) (string, error) {
