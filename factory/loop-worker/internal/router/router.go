@@ -31,7 +31,8 @@ type Router struct {
 	RunCap int // builds admitted at once
 }
 
-var lifecycle = map[string]bool{"opened": true, "reopened": true, "synchronize": true, "ready_for_review": true, "closed": true, "labeled": true}
+// edited carries a base change (a stack layer retargeted to main), which the PR workflow must see.
+var lifecycle = map[string]bool{"opened": true, "reopened": true, "synchronize": true, "ready_for_review": true, "closed": true, "labeled": true, "edited": true}
 
 var repoLevel = map[string]bool{"merge_group": true, "workflow_run": true, "check_suite": true, "push": true}
 
