@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+[project]
+name = "ini_lint"
+version = "0.1.0"
+description = "Spike package: lint parsed INI documents."
+requires-python = ">=3.13"
