@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "ini_fmt",
+    srcs = glob(["src/ini_fmt/*.py"]),
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//factory/ini_parse",
+        "//factory/ini_lint",
+    ],
+)
+
+py_test(
+    name = "test_format",
+    size = "small",
+    srcs = ["tests/test_format.py"],
+    main = "tests/test_format.py",
+    deps = [":ini_fmt"],
+)
+
+py_test(
+    name = "test_cli",
+    size = "small",
+    srcs = ["tests/test_cli.py"],
+    main = "tests/test_cli.py",
+    deps = [":ini_fmt"],
+)

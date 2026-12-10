@@ -105,6 +105,7 @@ func TestWorkflowPage(t *testing.T) {
 		`<svg class="sm"`,
 		`class="node visited current"`, // the fix node: visited and current
 		"stage → fix",
+		`<a href="https://github.com/o/r/pull/7">PR on GitHub</a>`, // the PR on GitHub, from the workflow's own id
 		"run/o/r/7/fix/1-abc",
 		"signal agent fix-pushed from run spike-abc123 (fix)", // which run reported
 		"run " + workflows.LaunchName("o/r/7/fix/1-abc"),      // the child row names its run
