@@ -251,6 +251,9 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 		for {
 			var m LifeMeta
 			metaCh.Receive(gctx, &m)
+			if m.Load {
+				in.Load = true // the router may have started this PR without it
+			}
 			if m.Issue > 0 {
 				view.Life.Issue = m.Issue
 			}
@@ -1041,7 +1044,7 @@ func Build(ctx workflow.Context, in BuildInput) (wf.RunResult, error) {
 			lifeEvent(ctx, in.Repo, in.Issue, n, "", "pr_open", openMs)
 			lifeObserve(ctx, in.Repo, "ready_to_pr_open", in.ReadyMs)
 			// Signal-with-start: the PR workflow may not exist yet (the webhook can lose the race).
-			_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), ActSignalLifeMeta, in, n, LifeMeta{Issue: in.Issue, ReadyMs: in.ReadyMs, PROpenMs: openMs}).Get(ctx, nil)
+			_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), ActSignalLifeMeta, in, n, LifeMeta{Issue: in.Issue, ReadyMs: in.ReadyMs, PROpenMs: openMs, Load: in.Load}).Get(ctx, nil)
 		}
 		return res, nil
 	}
