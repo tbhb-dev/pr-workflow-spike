@@ -1,0 +1,15 @@
+## sizing run spike-4f895ce74d (profile sizing, claude-opus-5-5, account admin, tools: read-only), issue 87 key issue-87/sizing/1
+## size gate: code 752 lines, raw 848 lines (limits 400 / 1500)
+
+I'd split this change into three layers. The three packages depend on each other in a straight line, with no cycles. `ini_parse` imports nothing from the other two. `ini_lint` imports `Document` from `ini_parse` (`factory/ini_lint/src/ini_lint/rules.py:9`). `ini_fmt` imports `parse`/`ParseError` from `ini_parse` and `lint` from `ini_lint` (`factory/ini_fmt/src/ini_fmt/cli.py:10-11`, `format.py:6`).
+
+Each package has its own `BUILD.bazel`, `pyproject.toml` and tests, and no other file in the repo changes. That means each layer builds and passes its tests on top of the ones below it, and is safe to land alone. Each layer is also well under the limits, at roughly 260–300 added lines including tests:
+
+- **Layer 1, `ini_parse`:** about 292 added lines.
+- **Layer 2, `ini_lint`:** about 295 added lines.
+- **Layer 3, `ini_fmt`:** about 261 added lines.
+
+SIZE: SPLIT
+LAYER: INI parser library (Document/Section/Entry, parse, ParseError) with tests | factory/ini_parse
+LAYER: INI linter rules built on the parser, with tests | factory/ini_lint
+LAYER: INI formatter and CLI built on the parser and linter, with tests | factory/ini_fmt
