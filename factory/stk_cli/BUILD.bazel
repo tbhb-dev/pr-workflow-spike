@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "stk_cli",
+    srcs = glob(["src/stk_cli/*.py"]),
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+    deps = ["//factory/stk_ext"],
+)
+
+py_test(
+    name = "test_cli",
+    size = "small",
+    srcs = ["tests/test_cli.py"],
+    main = "tests/test_cli.py",
+    deps = [":stk_cli"],
+)
