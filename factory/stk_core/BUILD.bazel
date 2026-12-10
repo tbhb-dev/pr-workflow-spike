@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "stk_core",
+    srcs = glob(["src/stk_core/*.py"]),
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+    deps = [],
+)
+
+py_test(
+    name = "test_core",
+    size = "small",
+    srcs = ["tests/test_core.py"],
+    main = "tests/test_core.py",
+    deps = [":stk_core"],
+)
