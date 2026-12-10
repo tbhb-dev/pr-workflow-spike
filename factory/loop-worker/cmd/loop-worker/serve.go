@@ -332,7 +332,7 @@ func startWorkers(cfg *config.Config, tc client.Client, a *activities.A, table *
 		wf.ActClassifyFailedJobs: a.ClassifyFailedJobs, wf.ActReadReview: a.ReadReview, wf.ActReconcileReview: a.ReconcileReview, wf.ActCheckMergeable: a.CheckMergeable,
 		wf.ActReadMainCI: a.ReadMainCI, wf.ActRerunCI: a.RerunCI, wf.ActCloseIssue: a.CloseIssue,
 		workflows.ActSignalLifeMeta: a.SignalLifeMeta,
-		wf.ActSizeOf: a.SizeOf, wf.ActPlanLayers: a.PlanLayers, wf.ActPushLayer: a.PushLayer, wf.ActOpenLayerPR: a.OpenLayerPR,
+		wf.ActSizeOf:                a.SizeOf, wf.ActPlanLayers: a.PlanLayers, wf.ActPushLayer: a.PushLayer, wf.ActOpenLayerPR: a.OpenLayerPR,
 		wf.ActRetargetPR: a.RetargetPR, wf.ActClosePR: a.ClosePR, wf.ActBindLayer: a.BindLayer, wf.ActSignalStack: a.SignalStack,
 		wf.ActBaseFixLayer: a.BaseFixLayer, wf.ActContainsCommit: a.ContainsCommit, wf.ActPostStatus: a.PostStatus,
 		workflows.ActStartLateStack: a.StartLateStack} {

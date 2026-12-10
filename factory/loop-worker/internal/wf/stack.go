@@ -81,6 +81,8 @@ type StackState struct {
 	Base     string
 	Goal     string // the stack goal and order, for the reviewer
 	Pred     string // the predecessor's branch, for an upper layer
+	// base_fixed: the head before and after a clean merge of the predecessor's tip (the approval may carry).
+	FromHead, ToHead string
 }
 
 // MergePermit grants or revokes the right to queue, for the first unmerged layer only.

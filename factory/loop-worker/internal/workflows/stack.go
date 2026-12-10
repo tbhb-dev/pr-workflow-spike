@@ -167,6 +167,14 @@ func Stack(ctx workflow.Context, in StackInput) error {
 		}
 	}
 
+	sendFix := func(i int, from, to string) {
+		l := view.Layers[i]
+		msgN++
+		s := wf.StackState{MsgID: fmt.Sprintf("%s/r%d/%d", in.ID, view.Revision, msgN), Stack: id, Layer: l.ID, Index: i + 1, Count: n,
+			Revision: view.Revision, Kind: "base_fixed", Base: l.Base, Goal: goal(), Pred: view.Layers[i-1].Branch, FromHead: from, ToHead: to}
+		_ = workflow.ExecuteActivity(gh(time.Minute), wf.ActBindLayer, prIn(l.PR), s).Get(ctx, nil)
+	}
+
 	// Publish bottom-up: register, push, confirm the remote tip, open the PR, bind.
 	stage("publishing")
 	for i := range view.Layers {
@@ -240,7 +248,7 @@ func Stack(ctx workflow.Context, in StackInput) error {
 			}
 			view.Layers[j].Head = r.After
 			view.note(ctx, fmt.Sprintf("base fix: layer %d %s -> %s (merged layer %d's tip, clean=%t)", j+1, short(r.Before), short(r.After), j, r.Clean))
-			send(j, "base_fixed")
+			sendFix(j, r.Before, r.After)
 		}
 	}
 	merged := func(i int, sha string) {

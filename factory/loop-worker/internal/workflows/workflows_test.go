@@ -69,8 +69,8 @@ func (f *fakeGH) ReadPR(context.Context, string, int) (wf.PRState, error) {
 	f.n++
 	return f.read(f.n), nil
 }
-func (f *fakeGH) Record(context.Context, string, string) error               { return nil }
-func (f *fakeGH) Comment(context.Context, string, int, string) error         { return nil }
+func (f *fakeGH) Record(context.Context, string, string) error       { return nil }
+func (f *fakeGH) Comment(context.Context, string, int, string) error { return nil }
 func (f *fakeGH) Merge(context.Context, string, int, string) (string, error) {
 	f.merges++
 	return "enqueued", nil
