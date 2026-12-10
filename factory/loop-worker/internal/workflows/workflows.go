@@ -345,7 +345,19 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 
 	// run starts a run child, notes it in the view, and (for a review, after the agent-react version) lets
 	// an agent verdict end it early.
+	loadChecked := false
 	run := func(ri wf.RunInput) (wf.RunResult, error) {
+		// The router may start this PR before the Build's LifeMeta signal arrives, so a run that finds Load
+		// unset asks the issue (once) whether it is a load issue.
+		if !in.Load && !loadChecked && workflow.GetVersion(ctx, "pr-load-issue", workflow.DefaultVersion, 1) >= 1 {
+			loadChecked = true
+			if view.Life.Issue > 0 { // set from the PR body ("Refs #N") on each read, or by LifeMeta
+				var info wf.IssueInfo
+				if err := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActReadIssue, in.Repo, view.Life.Issue).Get(ctx, &info); err == nil && info.Load {
+					in.Load = true
+				}
+			}
+		}
 		ri.Load = in.Load
 		view.Active = ri.Key
 		defer func() { view.Active = "" }()
