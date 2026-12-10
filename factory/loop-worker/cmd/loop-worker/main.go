@@ -18,7 +18,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: loop-worker serve|launcher-shim|probe|send|replay|applied|gh [flags]")
+		fmt.Fprintln(os.Stderr, "usage: loop-worker serve|launcher-shim|probe|send|replay|applied|triage-seed|gh [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -41,6 +41,8 @@ func main() {
 		err = pushCmd(ctx, os.Args[2:])
 	case "applied":
 		err = applied(ctx, os.Args[2:])
+	case "triage-seed":
+		err = triageSeed(ctx, os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

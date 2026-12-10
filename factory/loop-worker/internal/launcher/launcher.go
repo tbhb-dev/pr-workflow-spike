@@ -39,6 +39,12 @@ type Spec struct {
 	Traceparent string `json:"traceparent,omitempty"`
 }
 
+// ProfileTriage is the run kind that classifies one failure: a Haiku-class, single-shot, read-only run.
+const (
+	ProfileTriage = "triage"
+	TriageModel   = "claude-haiku-5-5"
+)
+
 // Status is what `tbhbdev agent status NAME` said.
 type Status struct {
 	Name     string `json:"name"`

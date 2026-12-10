@@ -273,6 +273,8 @@ func (l *Local) Launch(ctx context.Context, s Spec) (err error) {
 	case s.StartRef != "": // fix: continue the PR's branch
 		m.Branch = strings.TrimPrefix(s.StartRef, "refs/heads/")
 		base = "origin/" + m.Branch
+	case s.Profile == ProfileTriage: // single-shot, read-only: a detached look at main, nothing published
+		ref, base = "main", "origin/main"
 	case s.Profile == "review": // read-only look at the PR's branch
 		ref = s.Ref
 		base = "origin/" + s.Ref
@@ -307,11 +309,15 @@ func (l *Local) Launch(ctx context.Context, s Spec) (err error) {
 	if claude == "" {
 		claude = "claude"
 	}
+	denied := "SendMessage"
+	if s.Profile == ProfileTriage {
+		denied = "SendMessage Bash Edit Write NotebookEdit" // the answer is the log; the run changes nothing
+	}
 	script := fmt.Sprintf(`#!/bin/bash
 cd %q || exit 99
-timeout --signal=TERM --kill-after=20 %d %s -p --model %q --permission-mode bypassPermissions --disallowedTools SendMessage --output-format text < %q > %q 2>&1
+timeout --signal=TERM --kill-after=20 %d %s -p --model %q --permission-mode bypassPermissions --disallowedTools %q --output-format text < %q > %q 2>&1
 echo $? > %q.tmp && mv %q.tmp %q
-`, wt, int(l.Timeout.Seconds()), claude, s.Model, prompt, filepath.Join(rd, "log"), filepath.Join(rd, "exit"), filepath.Join(rd, "exit"), filepath.Join(rd, "exit"))
+`, wt, int(l.Timeout.Seconds()), claude, s.Model, denied, prompt, filepath.Join(rd, "log"), filepath.Join(rd, "exit"), filepath.Join(rd, "exit"), filepath.Join(rd, "exit"))
 	sp := filepath.Join(rd, "run.sh")
 	if err := os.WriteFile(sp, []byte(script), 0o755); err != nil {
 		return err
@@ -354,6 +360,12 @@ echo $? > %q.tmp && mv %q.tmp %q
 	m.Pid = cmd.Process.Pid
 	b, _ := json.Marshal(m)
 	return os.WriteFile(filepath.Join(rd, "meta.json"), b, 0o644)
+}
+
+// Log returns the output of a run that has ended: for a triage run, its answer.
+func (l *Local) Log(name string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(l.dir(name), "log"))
+	return string(b), err
 }
 
 // Status reports a run. It finishes the run (rescue commit, scan, push) the first time it sees the exit
