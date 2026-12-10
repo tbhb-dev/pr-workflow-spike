@@ -1,0 +1,1571 @@
+{
+ "spdx": "SPDX-License-Identifier: Apache-2.0; Copyright Tony Burns",
+ "cases": [
+  {
+   "name": "review run reports verdict for own pr and head",
+   "kind": "authz",
+   "input": {
+    "action": "report_verdict",
+    "principal": "spiffe://tbhb.dev/h1/run/review/r1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "allow",
+    "allow": true
+   }
+  },
+  {
+   "name": "review run reports verdict for another pr",
+   "kind": "authz",
+   "input": {
+    "action": "report_verdict",
+    "principal": "spiffe://tbhb.dev/h1/run/review/r1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 43,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "review run reports verdict for a stale head sha",
+   "kind": "authz",
+   "input": {
+    "action": "report_verdict",
+    "principal": "spiffe://tbhb.dev/h1/run/review/r1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": "def456"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "review run with empty head sha is denied",
+   "kind": "authz",
+   "input": {
+    "action": "report_verdict",
+    "principal": "spiffe://tbhb.dev/h1/run/review/r1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": ""
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "fix run cannot report a verdict",
+   "kind": "authz",
+   "input": {
+    "action": "report_verdict",
+    "principal": "spiffe://tbhb.dev/h1/run/fix/f1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "build run cannot report a verdict",
+   "kind": "authz",
+   "input": {
+    "action": "report_verdict",
+    "principal": "spiffe://tbhb.dev/h1/run/build/b1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "build run pushes its own agent branch",
+   "kind": "authz",
+   "input": {
+    "action": "push",
+    "principal": "spiffe://tbhb.dev/h1/run/build/b1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "allow",
+    "allow": true
+   }
+  },
+  {
+   "name": "fix run pushes its own agent branch",
+   "kind": "authz",
+   "input": {
+    "action": "push",
+    "principal": "spiffe://tbhb.dev/h1/run/fix/f1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "allow",
+    "allow": true
+   }
+  },
+  {
+   "name": "review run cannot push",
+   "kind": "authz",
+   "input": {
+    "action": "push",
+    "principal": "spiffe://tbhb.dev/h1/run/review/r1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "fix run cannot push main",
+   "kind": "authz",
+   "input": {
+    "action": "push",
+    "principal": "spiffe://tbhb.dev/h1/run/fix/f1",
+    "run_pr": 42,
+    "run_branch": "main",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "main",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "fix run cannot push another run's agent branch",
+   "kind": "authz",
+   "input": {
+    "action": "push",
+    "principal": "spiffe://tbhb.dev/h1/run/fix/f1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/y",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "push branch with dotdot is denied",
+   "kind": "authz",
+   "input": {
+    "action": "push",
+    "principal": "spiffe://tbhb.dev/h1/run/build/b1",
+    "run_pr": 42,
+    "run_branch": "agent/../main",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/../main",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "fix run reads review of own pr",
+   "kind": "authz",
+   "input": {
+    "action": "read_review",
+    "principal": "spiffe://tbhb.dev/h1/run/fix/f1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "allow",
+    "allow": true
+   }
+  },
+  {
+   "name": "fix run reads review of another pr",
+   "kind": "authz",
+   "input": {
+    "action": "read_review",
+    "principal": "spiffe://tbhb.dev/h1/run/fix/f1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 7,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "review run cannot read reviews",
+   "kind": "authz",
+   "input": {
+    "action": "read_review",
+    "principal": "spiffe://tbhb.dev/h1/run/review/r1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "build run cannot read reviews",
+   "kind": "authz",
+   "input": {
+    "action": "read_review",
+    "principal": "spiffe://tbhb.dev/h1/run/build/b1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "unknown action is denied",
+   "kind": "authz",
+   "input": {
+    "action": "merge_pr",
+    "principal": "spiffe://tbhb.dev/h1/run/fix/f1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "non-spiffe principal is denied",
+   "kind": "authz",
+   "input": {
+    "action": "push",
+    "principal": "alice",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "spiffe id with wrong run kind is denied",
+   "kind": "authz",
+   "input": {
+    "action": "push",
+    "principal": "spiffe://tbhb.dev/h1/run/admin/a1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "spiffe id from another trust domain is denied",
+   "kind": "authz",
+   "input": {
+    "action": "push",
+    "principal": "spiffe://evil.example/h1/run/fix/f1",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "spiffe id with extra path is denied",
+   "kind": "authz",
+   "input": {
+    "action": "push",
+    "principal": "spiffe://tbhb.dev/h1/run/fix/f1/run/build/b2",
+    "run_pr": 42,
+    "run_branch": "agent/x",
+    "run_head_sha": "abc123",
+    "pr": 42,
+    "branch": "agent/x",
+    "head_sha": "abc123"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "docs file under the size limit",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "docs/faq.md"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "tier0",
+    "allow": true
+   }
+  },
+  {
+   "name": "top-level markdown file",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "README.md"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "tier0",
+    "allow": true
+   }
+  },
+  {
+   "name": "docs and top-level markdown together",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "docs/a.md",
+     "CHANGELOG.md"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "tier0",
+    "allow": true
+   }
+  },
+  {
+   "name": "exactly 40 changed lines is tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "docs/a.md"
+    ],
+    "additions": 25,
+    "deletions": 15,
+    "labels": []
+   },
+   "want": {
+    "outcome": "tier0",
+    "allow": true
+   }
+  },
+  {
+   "name": "41 changed lines needs model review",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "docs/a.md"
+    ],
+    "additions": 25,
+    "deletions": 16,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "needs-model-review label blocks tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "docs/a.md"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": [
+     "needs-model-review"
+    ]
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "an unrelated label does not block tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "docs/a.md"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": [
+     "documentation"
+    ]
+   },
+   "want": {
+    "outcome": "tier0",
+    "allow": true
+   }
+  },
+  {
+   "name": "no changed paths is not tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "nested markdown outside docs is not tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "factory/README.md"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "go source outside factory is not a doc",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "tools/x.go"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "policy file is never tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "policy/cedar/authz.cedar"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "markdown under policy is never tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "policy/README.md"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "a policy change cannot hide among docs",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "docs/a.md",
+     "policy/cedar/merge.cedar"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "embedded policy copy is never tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "factory/loop-worker/internal/policy/cedar/tier.cedar"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "rego policy file is never tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "docs/evil.rego"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "github workflow is never tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     ".github/workflows/ci.yml"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "factory go source is never tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "factory/slug/slug.go"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "MODULE.bazel is never tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "MODULE.bazel"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "MODULE.bazel.lock is never tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "MODULE.bazel.lock"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "go.mod is never tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "go.mod"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "nested go.sum is never tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "factory/loop-worker/go.sum"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "go.mod under docs is never tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "docs/go.mod"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "deploy markdown is never tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "deploy/spike/README.md"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "deploy script is never tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "deploy/spike/native/deploy.sh"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "path traversal out of docs is not tier 0",
+   "kind": "tier",
+   "input": {
+    "paths": [
+     "docs/../policy/x.cedar"
+    ],
+    "additions": 5,
+    "deletions": 5,
+    "labels": []
+   },
+   "want": {
+    "outcome": "model_review",
+    "allow": false
+   }
+  },
+  {
+   "name": "green ci and a GO from a different run and model",
+   "kind": "merge",
+   "input": {
+    "head_sha": "h1",
+    "ci_conclusion": "success",
+    "ci_head_sha": "h1",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "GO",
+    "review_head_sha": "h1",
+    "review_run_id": "run-b",
+    "review_model": "model-b",
+    "tier0": false,
+    "app_approved_head_sha": ""
+   },
+   "want": {
+    "outcome": "allow",
+    "allow": true
+   }
+  },
+  {
+   "name": "ci failed",
+   "kind": "merge",
+   "input": {
+    "head_sha": "h1",
+    "ci_conclusion": "failure",
+    "ci_head_sha": "h1",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "GO",
+    "review_head_sha": "h1",
+    "review_run_id": "run-b",
+    "review_model": "model-b",
+    "tier0": false,
+    "app_approved_head_sha": ""
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "ci still pending",
+   "kind": "merge",
+   "input": {
+    "head_sha": "h1",
+    "ci_conclusion": "",
+    "ci_head_sha": "h1",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "GO",
+    "review_head_sha": "h1",
+    "review_run_id": "run-b",
+    "review_model": "model-b",
+    "tier0": false,
+    "app_approved_head_sha": ""
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "ci green at an older head sha",
+   "kind": "merge",
+   "input": {
+    "head_sha": "h1",
+    "ci_conclusion": "success",
+    "ci_head_sha": "h0",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "GO",
+    "review_head_sha": "h1",
+    "review_run_id": "run-b",
+    "review_model": "model-b",
+    "tier0": false,
+    "app_approved_head_sha": ""
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "GO verdict at an older head sha",
+   "kind": "merge",
+   "input": {
+    "head_sha": "h1",
+    "ci_conclusion": "success",
+    "ci_head_sha": "h1",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "GO",
+    "review_head_sha": "h0",
+    "review_run_id": "run-b",
+    "review_model": "model-b",
+    "tier0": false,
+    "app_approved_head_sha": ""
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "NO_GO verdict",
+   "kind": "merge",
+   "input": {
+    "head_sha": "h1",
+    "ci_conclusion": "success",
+    "ci_head_sha": "h1",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "NO_GO",
+    "review_head_sha": "h1",
+    "review_run_id": "run-b",
+    "review_model": "model-b",
+    "tier0": false,
+    "app_approved_head_sha": ""
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "review by the maker run",
+   "kind": "merge",
+   "input": {
+    "head_sha": "h1",
+    "ci_conclusion": "success",
+    "ci_head_sha": "h1",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "GO",
+    "review_head_sha": "h1",
+    "review_run_id": "run-a",
+    "review_model": "model-b",
+    "tier0": false,
+    "app_approved_head_sha": ""
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "review by the same model as the maker",
+   "kind": "merge",
+   "input": {
+    "head_sha": "h1",
+    "ci_conclusion": "success",
+    "ci_head_sha": "h1",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "GO",
+    "review_head_sha": "h1",
+    "review_run_id": "run-b",
+    "review_model": "model-a",
+    "tier0": false,
+    "app_approved_head_sha": ""
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "review without a model",
+   "kind": "merge",
+   "input": {
+    "head_sha": "h1",
+    "ci_conclusion": "success",
+    "ci_head_sha": "h1",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "GO",
+    "review_head_sha": "h1",
+    "review_run_id": "run-b",
+    "review_model": "",
+    "tier0": false,
+    "app_approved_head_sha": ""
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "no review and not tier 0",
+   "kind": "merge",
+   "input": {
+    "head_sha": "h1",
+    "ci_conclusion": "success",
+    "ci_head_sha": "h1",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "",
+    "review_head_sha": "",
+    "review_run_id": "",
+    "review_model": "",
+    "tier0": false,
+    "app_approved_head_sha": ""
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "tier 0 with the App approval at head and no reviewing run",
+   "kind": "merge",
+   "input": {
+    "head_sha": "h1",
+    "ci_conclusion": "success",
+    "ci_head_sha": "h1",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "",
+    "review_head_sha": "",
+    "review_run_id": "",
+    "review_model": "",
+    "tier0": true,
+    "app_approved_head_sha": "h1"
+   },
+   "want": {
+    "outcome": "allow",
+    "allow": true
+   }
+  },
+  {
+   "name": "tier 0 with the App approval at an older head",
+   "kind": "merge",
+   "input": {
+    "head_sha": "h1",
+    "ci_conclusion": "success",
+    "ci_head_sha": "h1",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "",
+    "review_head_sha": "",
+    "review_run_id": "",
+    "review_model": "",
+    "tier0": true,
+    "app_approved_head_sha": "h0"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "App approval without tier 0",
+   "kind": "merge",
+   "input": {
+    "head_sha": "h1",
+    "ci_conclusion": "success",
+    "ci_head_sha": "h1",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "",
+    "review_head_sha": "",
+    "review_run_id": "",
+    "review_model": "",
+    "tier0": false,
+    "app_approved_head_sha": "h1"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "tier 0 with App approval but ci failed",
+   "kind": "merge",
+   "input": {
+    "head_sha": "h1",
+    "ci_conclusion": "failure",
+    "ci_head_sha": "h1",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "",
+    "review_head_sha": "",
+    "review_run_id": "",
+    "review_model": "",
+    "tier0": true,
+    "app_approved_head_sha": "h1"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "tier 0 with a reviewing run that said NO_GO",
+   "kind": "merge",
+   "input": {
+    "head_sha": "h1",
+    "ci_conclusion": "success",
+    "ci_head_sha": "h1",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "NO_GO",
+    "review_head_sha": "h1",
+    "review_run_id": "run-b",
+    "review_model": "model-b",
+    "tier0": true,
+    "app_approved_head_sha": "h1"
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "empty head sha",
+   "kind": "merge",
+   "input": {
+    "head_sha": "",
+    "ci_conclusion": "success",
+    "ci_head_sha": "",
+    "maker_run_id": "run-a",
+    "maker_model": "model-a",
+    "review_verdict": "GO",
+    "review_head_sha": "",
+    "review_run_id": "run-b",
+    "review_model": "model-b",
+    "tier0": false,
+    "app_approved_head_sha": ""
+   },
+   "want": {
+    "outcome": "deny",
+    "allow": false
+   }
+  },
+  {
+   "name": "first flake_infra failure is rerun",
+   "kind": "rerun",
+   "input": {
+    "class": "flake_infra",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "rerun",
+    "allow": true
+   }
+  },
+  {
+   "name": "second flake_infra failure of the job and commit is a fix run",
+   "kind": "rerun",
+   "input": {
+    "class": "flake_infra",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 1,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "fix_run",
+    "allow": false
+   }
+  },
+  {
+   "name": "third flake_infra failure is an incident",
+   "kind": "rerun",
+   "input": {
+    "class": "flake_infra",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 2,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "incident",
+    "allow": false
+   }
+  },
+  {
+   "name": "fourth flake_infra failure stays an incident",
+   "kind": "rerun",
+   "input": {
+    "class": "flake_infra",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 5,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "incident",
+    "allow": false
+   }
+  },
+  {
+   "name": "flake_infra with the same class failing on main is still rerun once",
+   "kind": "rerun",
+   "input": {
+    "class": "flake_infra",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 0,
+    "main_same_class": 2,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "rerun",
+    "allow": true
+   }
+  },
+  {
+   "name": "flake_infra on main is rerun once",
+   "kind": "rerun",
+   "input": {
+    "class": "flake_infra",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": true
+   },
+   "want": {
+    "outcome": "rerun",
+    "allow": true
+   }
+  },
+  {
+   "name": "first base_drift failure is rerun",
+   "kind": "rerun",
+   "input": {
+    "class": "base_drift",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "rerun",
+    "allow": true
+   }
+  },
+  {
+   "name": "base_drift already failing on main is a fix run",
+   "kind": "rerun",
+   "input": {
+    "class": "base_drift",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 0,
+    "main_same_class": 1,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "fix_run",
+    "allow": false
+   }
+  },
+  {
+   "name": "second base_drift failure is a fix run",
+   "kind": "rerun",
+   "input": {
+    "class": "base_drift",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 1,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "fix_run",
+    "allow": false
+   }
+  },
+  {
+   "name": "third base_drift failure is an incident",
+   "kind": "rerun",
+   "input": {
+    "class": "base_drift",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 2,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "incident",
+    "allow": false
+   }
+  },
+  {
+   "name": "defect on a pr is a fix run",
+   "kind": "rerun",
+   "input": {
+    "class": "defect",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "fix_run",
+    "allow": false
+   }
+  },
+  {
+   "name": "defect after reruns is still a fix run",
+   "kind": "rerun",
+   "input": {
+    "class": "defect",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 3,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "fix_run",
+    "allow": false
+   }
+  },
+  {
+   "name": "check_gap on a pr is a fix run",
+   "kind": "rerun",
+   "input": {
+    "class": "check_gap",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "fix_run",
+    "allow": false
+   }
+  },
+  {
+   "name": "defect on main is fix forward",
+   "kind": "rerun",
+   "input": {
+    "class": "defect",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": true
+   },
+   "want": {
+    "outcome": "fix_forward",
+    "allow": false
+   }
+  },
+  {
+   "name": "check_gap on main is fix forward",
+   "kind": "rerun",
+   "input": {
+    "class": "check_gap",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": true
+   },
+   "want": {
+    "outcome": "fix_forward",
+    "allow": false
+   }
+  },
+  {
+   "name": "loop is none",
+   "kind": "rerun",
+   "input": {
+    "class": "loop",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "none",
+    "allow": false
+   }
+  },
+  {
+   "name": "loop on main is none",
+   "kind": "rerun",
+   "input": {
+    "class": "loop",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": true
+   },
+   "want": {
+    "outcome": "none",
+    "allow": false
+   }
+  },
+  {
+   "name": "unknown rule class is an incident",
+   "kind": "rerun",
+   "input": {
+    "class": "unknown",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "incident",
+    "allow": false
+   }
+  },
+  {
+   "name": "unrecognised class is an incident",
+   "kind": "rerun",
+   "input": {
+    "class": "segfault",
+    "source": "rule",
+    "confidence": 0,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "incident",
+    "allow": false
+   }
+  },
+  {
+   "name": "model defect at 0.8 is a fix run",
+   "kind": "rerun",
+   "input": {
+    "class": "defect",
+    "source": "model",
+    "confidence": 0.8,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "fix_run",
+    "allow": false
+   }
+  },
+  {
+   "name": "model defect at 0.95 on main is fix forward",
+   "kind": "rerun",
+   "input": {
+    "class": "defect",
+    "source": "model",
+    "confidence": 0.95,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": true
+   },
+   "want": {
+    "outcome": "fix_forward",
+    "allow": false
+   }
+  },
+  {
+   "name": "model check_gap at 0.9 is a fix run",
+   "kind": "rerun",
+   "input": {
+    "class": "check_gap",
+    "source": "model",
+    "confidence": 0.9,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "fix_run",
+    "allow": false
+   }
+  },
+  {
+   "name": "model defect at 0.79 is an incident",
+   "kind": "rerun",
+   "input": {
+    "class": "defect",
+    "source": "model",
+    "confidence": 0.79,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "incident",
+    "allow": false
+   }
+  },
+  {
+   "name": "model defect at 0.7999 is an incident",
+   "kind": "rerun",
+   "input": {
+    "class": "defect",
+    "source": "model",
+    "confidence": 0.7999,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "incident",
+    "allow": false
+   }
+  },
+  {
+   "name": "model flake_infra is treated as unknown",
+   "kind": "rerun",
+   "input": {
+    "class": "flake_infra",
+    "source": "model",
+    "confidence": 0.99,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "incident",
+    "allow": false
+   }
+  },
+  {
+   "name": "model base_drift is treated as unknown",
+   "kind": "rerun",
+   "input": {
+    "class": "base_drift",
+    "source": "model",
+    "confidence": 0.99,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "incident",
+    "allow": false
+   }
+  },
+  {
+   "name": "model loop is treated as unknown",
+   "kind": "rerun",
+   "input": {
+    "class": "loop",
+    "source": "model",
+    "confidence": 0.99,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "incident",
+    "allow": false
+   }
+  },
+  {
+   "name": "model unknown is an incident",
+   "kind": "rerun",
+   "input": {
+    "class": "unknown",
+    "source": "model",
+    "confidence": 0.99,
+    "prior_attempts": 0,
+    "main_same_class": 0,
+    "on_main": false
+   },
+   "want": {
+    "outcome": "incident",
+    "allow": false
+   }
+  }
+ ]
+}
