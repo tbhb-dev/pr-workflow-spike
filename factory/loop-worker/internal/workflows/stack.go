@@ -358,9 +358,7 @@ func Stack(ctx workflow.Context, in StackInput) error {
 				if !view.Layers[i].Closed {
 					view.Layers[i].Closed = true
 					view.note(ctx, fmt.Sprintf("layer %d PR #%d closed unmerged (reported by its PR workflow)", i+1, s.PR))
-					if in.MarkTerminal {
-						register(i, "closed")
-					}
+					// The registration stays live while the stack runs, so a reopen waits for the stack to bind it again.
 				}
 			case "progress":
 				if s.Head != "" && s.Head != view.Layers[i].Head {
@@ -392,18 +390,13 @@ func Stack(ctx workflow.Context, in StackInput) error {
 			case !st.Open && !l.Closed:
 				view.Layers[i].Closed = true
 				view.note(ctx, fmt.Sprintf("layer %d PR #%d closed unmerged (seen by reconcile)", i+1, l.PR))
-				if in.MarkTerminal {
-					register(i, "closed")
-				}
+				// The registration stays live while the stack runs (see above).
 			case st.Open && l.Closed:
 				last = workflow.Now(ctx)
 				view.Layers[i].Closed = false
 				escalated = false
 				view.note(ctx, fmt.Sprintf("layer %d PR #%d reopened; binding again", i+1, l.PR))
 				send(i, "bind")
-				if in.MarkTerminal {
-					register(i, "bound")
-				}
 				stage("coordinating")
 			case st.Open && st.HeadSHA != l.Head:
 				last = workflow.Now(ctx)

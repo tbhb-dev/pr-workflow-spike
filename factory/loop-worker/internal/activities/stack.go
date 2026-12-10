@@ -294,8 +294,9 @@ func (a *A) SignalStack(ctx context.Context, id, name string, arg any) (bool, er
 
 // StartLateStack signal-with-starts the stack for a late split (P's split_requested).
 func (a *A) StartLateStack(ctx context.Context, in workflows.StackInput, r wf.SplitRequest) error {
-	_, err := a.TC.SignalWithStartWorkflow(ctx, in.ID, wf.SigSplitRequested, r, client.StartWorkflowOptions{
-		ID: in.ID, TaskQueue: "loops",
+	id := workflows.StackID(in.Repo, in.ID) // the stack's workflow ID, not its short id (round 10 started one as pr101-c207d7)
+	_, err := a.TC.SignalWithStartWorkflow(ctx, id, wf.SigSplitRequested, r, client.StartWorkflowOptions{
+		ID: id, TaskQueue: "loops",
 		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
 		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 	}, workflows.Stack, in)
