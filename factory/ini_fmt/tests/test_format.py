@@ -63,6 +63,11 @@ class Properties(unittest.TestCase):
 
         self.assertEqual(shape(format_text(text)), shape(text))
 
+    def test_indented_bracket_continuation_kept(self) -> None:
+        text = "[s]\nk = a\n  [x]\n"
+        self.assertEqual(format_text(text), text)
+        self.assertEqual(parse(format_text(text)).sections[0].entries[0].value, "a\n[x]")
+
     def test_parse_error_propagates(self) -> None:
         with self.assertRaises(ParseError) as ctx:
             format_text("[s]\nk=1\nbad\n")
