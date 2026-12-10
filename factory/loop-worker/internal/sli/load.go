@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,6 +51,80 @@ type Event struct {
 	TraceID                    string
 }
 
+// series identifies one cumulative time series: resource, metric, attributes and start time. A new start time
+// is a new series (the process restarted), so its first point counts in full.
+func seriesKey(res pcommon.Map, name string, a map[string]string, start time.Time) string {
+	var kv []string
+	res.Range(func(k string, v pcommon.Value) bool { kv = append(kv, "r:"+k+"="+v.AsString()); return true })
+	for k, v := range a {
+		kv = append(kv, k+"="+v)
+	}
+	sort.Strings(kv)
+	return name + "|" + strings.Join(kv, ",") + "|" + strconv.FormatInt(start.UnixNano(), 10)
+}
+
+// uncumulateCtr turns cumulative counter points into deltas per series, ordered by time. A value below the
+// previous one in the same series is a counter reset: the new value is the whole delta.
+func uncumulateCtr(pts []cumCtr) []CtrPt {
+	sort.SliceStable(pts, func(i, j int) bool { return pts[i].TS.Before(pts[j].TS) })
+	prev := map[string]float64{}
+	var out []CtrPt
+	for _, p := range pts {
+		v := p.Val
+		if last, ok := prev[p.key]; ok {
+			if p.Val >= last {
+				v = p.Val - last
+			}
+		}
+		prev[p.key] = p.Val
+		out = append(out, CtrPt{TS: p.TS, Name: p.Name, Attrs: p.Attrs, Val: v})
+	}
+	return out
+}
+
+type cumCtr struct {
+	CtrPt
+	key string
+}
+
+type cumHist struct {
+	HistPt
+	key string
+}
+
+// uncumulateHist is uncumulateCtr for histograms; a lower count, a lower bucket or other bounds is a reset.
+func uncumulateHist(pts []cumHist) []HistPt {
+	sort.SliceStable(pts, func(i, j int) bool { return pts[i].TS.Before(pts[j].TS) })
+	prev := map[string]HistPt{}
+	var out []HistPt
+	for _, p := range pts {
+		d := p.HistPt
+		if last, ok := prev[p.key]; ok && len(last.Buckets) == len(p.Buckets) && p.Count >= last.Count && p.Sum >= last.Sum {
+			ok := true
+			b := make([]uint64, len(p.Buckets))
+			for i := range b {
+				if p.Buckets[i] < last.Buckets[i] {
+					ok = false
+					break
+				}
+				b[i] = p.Buckets[i] - last.Buckets[i]
+			}
+			if ok {
+				d.Count, d.Sum, d.Buckets = p.Count-last.Count, p.Sum-last.Sum, b
+			}
+		}
+		prev[p.key] = p.HistPt
+		out = append(out, d)
+	}
+	return out
+}
+
+// Launch is one "launch" lifecycle record: the event-side twin of spike_launch_total.
+type Launch struct {
+	TS     time.Time
+	Result string
+}
+
 // SpanRec is one span, reduced to what the reader needs.
 type SpanRec struct {
 	TraceID, SpanID, Parent, Name string
@@ -63,10 +138,12 @@ type Data struct {
 	Hist     []HistPt
 	Ctr      []CtrPt
 	Events   []Event
+	Launches []Launch
 	Spans    []SpanRec
 	Files    int
 	BadLines int
 	Warnings []string
+	Notes    []string
 }
 
 func attrs(m pcommon.Map) map[string]string {
@@ -121,7 +198,8 @@ func Load(dir string, since time.Duration, now time.Time) *Data {
 	keep := func(t time.Time) bool { return since <= 0 || !t.Before(now.Add(-since)) }
 
 	var mu pmetric.JSONUnmarshaler
-	cumulative := false
+	var cc []cumCtr
+	var ch []cumHist
 	forLines(dir, "metrics", d, func(b []byte) error {
 		md, err := mu.UnmarshalMetrics(b)
 		if err != nil {
@@ -129,6 +207,7 @@ func Load(dir string, since time.Duration, now time.Time) *Data {
 		}
 		rms := md.ResourceMetrics()
 		for i := 0; i < rms.Len(); i++ {
+			res := rms.At(i).Resource().Attributes()
 			sms := rms.At(i).ScopeMetrics()
 			for j := 0; j < sms.Len(); j++ {
 				ms := sms.At(j).Metrics()
@@ -139,35 +218,34 @@ func Load(dir string, since time.Duration, now time.Time) *Data {
 					}
 					switch m.Type() {
 					case pmetric.MetricTypeSum:
-						if m.Sum().AggregationTemporality() == pmetric.AggregationTemporalityCumulative {
-							cumulative = true
-						}
+						cum := m.Sum().AggregationTemporality() == pmetric.AggregationTemporalityCumulative
 						dps := m.Sum().DataPoints()
 						for x := 0; x < dps.Len(); x++ {
 							dp := dps.At(x)
 							ts := dp.Timestamp().AsTime()
-							if !keep(ts) {
-								continue
-							}
 							v := dp.DoubleValue()
 							if dp.ValueType() == pmetric.NumberDataPointValueTypeInt {
 								v = float64(dp.IntValue())
 							}
-							d.Ctr = append(d.Ctr, CtrPt{TS: ts, Name: m.Name(), Attrs: attrs(dp.Attributes()), Val: v})
+							pt := CtrPt{TS: ts, Name: m.Name(), Attrs: attrs(dp.Attributes()), Val: v}
+							if cum {
+								cc = append(cc, cumCtr{pt, seriesKey(res, m.Name(), pt.Attrs, dp.StartTimestamp().AsTime())})
+							} else {
+								d.Ctr = append(d.Ctr, pt)
+							}
 						}
 					case pmetric.MetricTypeHistogram:
-						if m.Histogram().AggregationTemporality() == pmetric.AggregationTemporalityCumulative {
-							cumulative = true
-						}
+						cum := m.Histogram().AggregationTemporality() == pmetric.AggregationTemporalityCumulative
 						dps := m.Histogram().DataPoints()
 						for x := 0; x < dps.Len(); x++ {
 							dp := dps.At(x)
-							ts := dp.Timestamp().AsTime()
-							if !keep(ts) {
-								continue
+							pt := HistPt{TS: dp.Timestamp().AsTime(), Attrs: attrs(dp.Attributes()), Count: dp.Count(), Sum: dp.Sum(),
+								Bounds: dp.ExplicitBounds().AsRaw(), Buckets: dp.BucketCounts().AsRaw()}
+							if cum {
+								ch = append(ch, cumHist{pt, seriesKey(res, m.Name(), pt.Attrs, dp.StartTimestamp().AsTime())})
+							} else {
+								d.Hist = append(d.Hist, pt)
 							}
-							d.Hist = append(d.Hist, HistPt{TS: ts, Attrs: attrs(dp.Attributes()), Count: dp.Count(), Sum: dp.Sum(),
-								Bounds: dp.ExplicitBounds().AsRaw(), Buckets: dp.BucketCounts().AsRaw()})
 						}
 					}
 				}
@@ -175,9 +253,15 @@ func Load(dir string, since time.Duration, now time.Time) *Data {
 		}
 		return nil
 	})
-	if cumulative {
-		d.Warnings = append(d.Warnings, "cumulative temporality seen; the reader assumes delta, so counts are over-stated")
+	// Cumulative points are differenced over the whole file set first, so a --since window never counts a
+	// series' whole history as new.
+	d.Ctr = append(d.Ctr, uncumulateCtr(cc)...)
+	d.Hist = append(d.Hist, uncumulateHist(ch)...)
+	if len(cc)+len(ch) > 0 {
+		d.Notes = append(d.Notes, "cumulative points differenced per series (name, attributes, start time; a drop is a reset)")
 	}
+	d.Ctr = slices.DeleteFunc(d.Ctr, func(c CtrPt) bool { return !keep(c.TS) })
+	d.Hist = slices.DeleteFunc(d.Hist, func(h HistPt) bool { return !keep(h.TS) })
 
 	var lu plog.JSONUnmarshaler
 	forLines(dir, "logs", d, func(b []byte) error {
@@ -206,6 +290,10 @@ func Load(dir string, since time.Duration, now time.Time) *Data {
 					at, _ := strconv.ParseInt(a["at_ms"], 10, 64)
 					if at == 0 {
 						at = ts.UnixMilli()
+					}
+					if a["stage"] == "launch" {
+						d.Launches = append(d.Launches, Launch{TS: ts, Result: a["result"]})
+						continue
 					}
 					d.Events = append(d.Events, Event{TS: ts, AtMS: at, Repo: a["spike.repo"], Issue: atoi(a["spike.issue"]), PR: atoi(a["spike.pr"]),
 						Stage: a["stage"], Kind: a["kind"], Tier: a["tier"], WorkflowID: a["spike.workflow_id"], RunID: a["spike.run_id"],

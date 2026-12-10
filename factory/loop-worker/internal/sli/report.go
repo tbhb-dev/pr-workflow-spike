@@ -313,7 +313,18 @@ type Report struct {
 	Dups     []string
 	Incompl  []string
 	Warnings []string
+	// Tolerance says how far metrics and events may differ before the reader fails; Failures lists what exceeded it.
+	Tolerance    string
+	LaunchEvents [2]int // started, total from the launch records
+	Failures     []string
 }
+
+// Failed reports that metrics and events disagree beyond the tolerance, so the numbers cannot be trusted.
+func (r *Report) Failed() bool { return len(r.Failures) > 0 }
+
+// tolerance: counts must match exactly (cumulative points are differenced, so no slack is needed); sums may
+// differ by one second per sample (the event clock is whole milliseconds, the histogram a float).
+const tolerance = "counts: exact; sums: 1s per sample"
 
 // CompareRow is one stage pair computed both ways.
 type CompareRow struct {
@@ -325,7 +336,7 @@ type CompareRow struct {
 
 // Build computes the report. conformance may be nil.
 func Build(d *Data, cfg *Config, conf *[2]int, now time.Time) *Report {
-	rep := &Report{Now: now, Warnings: d.Warnings}
+	rep := &Report{Now: now, Warnings: d.Warnings, Notes: d.Notes, Tolerance: tolerance}
 	ev := FromEvents(d.Events)
 	rep.Dups, rep.Incompl = ev.Dups, ev.Incomplete
 	far := now.Add(24 * 365 * time.Hour)
@@ -400,8 +411,28 @@ func Build(d *Data, cfg *Config, conf *[2]int, now time.Time) *Report {
 		if c.HistN != c.EvN {
 			rep.Disagree = append(rep.Disagree, fmt.Sprintf("DISAGREE: %s count histogram=%d events=%d", p, c.HistN, c.EvN))
 		} else if math.Abs(c.HistSum-c.EvSum) > float64(c.EvN)*1.0 {
-			rep.Disagree = append(rep.Disagree, fmt.Sprintf("DISAGREE: %s sum histogram=%.1fs events=%.1fs (tolerance %ds)", p, c.HistSum, c.EvSum, c.EvN))
+			m := fmt.Sprintf("DISAGREE: %s sum histogram=%.1fs events=%.1fs (tolerance %ds)", p, c.HistSum, c.EvSum, c.EvN)
+			if p == "pr_open_to_first_verdict" {
+				m += "; " + verdictNote
+			}
+			rep.Disagree = append(rep.Disagree, m)
 		}
+	}
+	rep.Failures = append(rep.Failures, rep.Disagree...)
+
+	// launch_success from the events: the "launch" records carry the same result label as the counter.
+	var evStarted, evAll int
+	for _, l := range d.Launches {
+		evAll++
+		if l.Result == "started" {
+			evStarted++
+		}
+	}
+	mStarted := int(sumCtr(d, "spike_launch_total", epoch, far, func(m map[string]string) bool { return m["result"] == "started" }))
+	mAll := int(sumCtr(d, "spike_launch_total", epoch, far, nil))
+	rep.LaunchEvents = [2]int{evStarted, evAll}
+	if mAll != evAll || mStarted != evStarted {
+		rep.Failures = append(rep.Failures, fmt.Sprintf("DISAGREE: launch_success metric started/total=%d/%d events=%d/%d (tolerance: exact)", mStarted, mAll, evStarted, evAll))
 	}
 	return rep
 }
@@ -412,6 +443,11 @@ func f(x float64) string {
 	}
 	return fmt.Sprintf("%.1f", x)
 }
+
+// verdictNote documents F54. Both sides measure pr_open -> first verdict from the same two workflow.Now instants
+// when the PR workflow has the Build's life_meta; without it the histogram starts at the PR workflow's own start
+// (a later instant than the event's pr_open), so its sum is the smaller one.
+const verdictNote = "histogram and event start at the same pr_open only when the PR workflow got the Build's life_meta; otherwise the histogram starts at the PR workflow start and is smaller"
 
 // Print writes the report as text.
 func (r *Report) Print(w io.Writer) {
@@ -447,13 +483,16 @@ func (r *Report) Print(w io.Writer) {
 		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n", c.Pair, c.HistN, f(c.HistSum), f(c.HistP50), f(c.HistP95), c.EvN, f(c.EvSum), f(c.EvP50), f(c.EvP95))
 	}
 	tw.Flush()
+	fmt.Fprintf(w, "tolerance for metric vs event agreement: %s; launch_success from events: %d/%d\n", r.Tolerance, r.LaunchEvents[0], r.LaunchEvents[1])
 	fmt.Fprintln(w, "(histogram quantiles are interpolated inside buckets; event quantiles are exact)")
-	for _, l := range [][]string{r.Disagree, r.Dups, r.Incompl, r.Warnings} {
+	for _, l := range [][]string{r.Disagree, r.Failures[len(r.Disagree):], r.Dups, r.Incompl, r.Warnings, r.Notes} {
 		for _, s := range l {
 			fmt.Fprintln(w, s)
 		}
 	}
-	if len(r.Disagree) == 0 {
+	if r.Failed() {
+		fmt.Fprintln(w, "FAIL: metrics and events disagree beyond the tolerance; do not trust the numbers above")
+	} else {
 		fmt.Fprintln(w, "AGREE: histogram and event cycle times match for every pair with data")
 	}
 }

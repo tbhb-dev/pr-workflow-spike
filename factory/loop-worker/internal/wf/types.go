@@ -70,7 +70,8 @@ type Event struct {
 	HeadSHA     string `json:"head_sha"`
 	Branch      string `json:"branch"`
 	Issue       int    `json:"issue"`
-	Label       string `json:"label,omitempty"` // issues: the label a labeled or unlabeled delivery is about
+	Label       string `json:"label,omitempty"`   // issues and PRs: the label a labeled or unlabeled delivery is about
+	Command     string `json:"command,omitempty"` // issue_comment on a PR: "restart" for a comment that is exactly /restart
 	// Reason is why a PR was dequeued (pull_request) or a merge group destroyed. Conclusion and RunID describe a
 	// check or workflow run; for a merge group's, Branch is the queue ref.
 	Reason     string `json:"reason,omitempty"`
@@ -245,6 +246,9 @@ type IssueInfo struct {
 	Open   bool
 	Labels []string
 }
+
+// LabelRestart on a PR (or a "/restart" comment on it) starts a new PR workflow execution after the last one ended.
+const LabelRestart = "restart"
 
 // LabelReady is the label that makes an issue Ready; the Intake trigger.
 const LabelReady = "ready"

@@ -295,3 +295,119 @@ func TestLifecycleAndTraces(t *testing.T) {
 		t.Fatalf("\n%s", b.String())
 	}
 }
+
+// cumCounter writes one cumulative counter point of a series that started at start.
+func (f *fx) cumCounter(name, result string, start, at time.Time, v int64) {
+	md := pmetric.NewMetrics()
+	rm := md.ResourceMetrics().AppendEmpty()
+	rm.Resource().Attributes().PutStr("service.instance.id", "w1")
+	m := rm.ScopeMetrics().AppendEmpty().Metrics().AppendEmpty()
+	m.SetName(name)
+	s := m.SetEmptySum()
+	s.SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+	dp := s.DataPoints().AppendEmpty()
+	dp.SetStartTimestamp(pcommon.NewTimestampFromTime(start))
+	dp.SetTimestamp(pcommon.NewTimestampFromTime(at))
+	dp.SetIntValue(v)
+	dp.Attributes().PutStr("result", result)
+	b, err := (&pmetric.JSONMarshaler{}).MarshalMetrics(md)
+	f.write("metrics", "metrics.jsonl", b, err)
+}
+
+func (f *fx) cumHist(pair string, start, at time.Time, count uint64, sum float64) {
+	md := pmetric.NewMetrics()
+	m := md.ResourceMetrics().AppendEmpty().ScopeMetrics().AppendEmpty().Metrics().AppendEmpty()
+	m.SetName("spike_stage_seconds")
+	h := m.SetEmptyHistogram()
+	h.SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+	dp := h.DataPoints().AppendEmpty()
+	dp.SetStartTimestamp(pcommon.NewTimestampFromTime(start))
+	dp.SetTimestamp(pcommon.NewTimestampFromTime(at))
+	dp.Attributes().PutStr("stage_pair", pair)
+	dp.ExplicitBounds().FromRaw(bounds)
+	bk := make([]uint64, len(bounds)+1)
+	bk[3] = count // every sample in (30,60]
+	dp.BucketCounts().FromRaw(bk)
+	dp.SetCount(count)
+	dp.SetSum(sum)
+	b, err := (&pmetric.JSONMarshaler{}).MarshalMetrics(md)
+	f.write("metrics", "metrics.jsonl", b, err)
+}
+
+func (f *fx) launchEvent(result string, at time.Time) {
+	f.event(0, 0, "launch", at)
+	// event() writes no result attribute; add it by rewriting the last record.
+	p := filepath.Join(f.dir, "logs", "logs.jsonl")
+	b, _ := os.ReadFile(p)
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	last := lines[len(lines)-1]
+	lines[len(lines)-1] = strings.Replace(last, `"attributes":[`, `"attributes":[{"key":"result","value":{"stringValue":"`+result+`"}},`, 1)
+	os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+}
+
+func TestCumulativeCountersAreDifferenced(t *testing.T) {
+	f := newFx(t)
+	s1, s2 := t0, t0.Add(30*time.Minute) // a restart at s2 resets the counter
+	for i, v := range []int64{3, 5, 9} {
+		f.cumCounter("spike_launch_total", "started", s1, t0.Add(time.Duration(i+1)*time.Minute), v)
+	}
+	f.cumCounter("spike_launch_total", "started", s2, s2.Add(time.Minute), 2)
+	f.cumCounter("spike_launch_total", "failed", s1, t0.Add(time.Minute), 1)
+	f.cumCounter("spike_launch_total", "failed", s1, t0.Add(2*time.Minute), 1) // unchanged: adds nothing
+	d := Load(f.dir, 0, t0.Add(time.Hour))
+	got := map[string]float64{}
+	for _, c := range d.Ctr {
+		got[c.Attrs["result"]] += c.Val
+	}
+	if got["started"] != 11 || got["failed"] != 1 {
+		t.Fatalf("started=%v failed=%v, want 11 and 1 (not the cumulative sums)", got["started"], got["failed"])
+	}
+	for _, w := range d.Warnings {
+		if strings.Contains(w, "over-stated") {
+			t.Fatalf("stale warning: %s", w)
+		}
+	}
+	// A --since window drops old deltas but never counts a series' history as new.
+	d = Load(f.dir, 90*time.Second, t0.Add(3*time.Minute+30*time.Second))
+	var n float64
+	for _, c := range d.Ctr {
+		if c.Attrs["result"] == "started" {
+			n += c.Val
+		}
+	}
+	if n != 8 { // the 3 -> 5 and 5 -> 9 steps (2+4) and the post-restart 2; the first 3 is outside the window
+		t.Fatalf("windowed started=%v, want 8", n)
+	}
+}
+
+func TestCumulativeHistogramDifferenced(t *testing.T) {
+	f := newFx(t)
+	f.cumHist("ready_to_done", t0, t0.Add(time.Minute), 1, 40)
+	f.cumHist("ready_to_done", t0, t0.Add(2*time.Minute), 3, 130)
+	f.cumHist("ready_to_done", t0, t0.Add(3*time.Minute), 3, 130)
+	d := Load(f.dir, 0, t0.Add(time.Hour))
+	a := AggHist(d.Hist, "ready_to_done", time.Unix(0, 0), t0.Add(24*time.Hour))
+	if a.Count != 3 || a.Sum != 130 || a.Buckets[3] != 3 {
+		t.Fatalf("count=%d sum=%v buckets=%v, want 3, 130", a.Count, a.Sum, a.Buckets)
+	}
+}
+
+func TestLaunchMetricsAndEventsMustAgree(t *testing.T) {
+	f := newFx(t)
+	f.cumCounter("spike_launch_total", "started", t0, t0.Add(time.Minute), 2)
+	f.cumCounter("spike_launch_total", "started", t0, t0.Add(2*time.Minute), 3)
+	f.cumCounter("spike_launch_total", "failed", t0, t0.Add(2*time.Minute), 1)
+	for i := 0; i < 3; i++ {
+		f.launchEvent("started", t0.Add(time.Duration(i)*time.Minute))
+	}
+	f.launchEvent("failed", t0.Add(4*time.Minute))
+	r, out := report(f, t0.Add(time.Hour))
+	if r.Failed() || !strings.Contains(out, "tolerance") || !strings.Contains(out, "3/4") {
+		t.Fatalf("want agreement with the tolerance printed:\n%s", out)
+	}
+	f.launchEvent("started", t0.Add(5*time.Minute)) // an event the metric never counted
+	r, out = report(f, t0.Add(time.Hour))
+	if !r.Failed() || !strings.Contains(out, "FAIL") || !strings.Contains(out, "launch_success") {
+		t.Fatalf("want failure:\n%s", out)
+	}
+}

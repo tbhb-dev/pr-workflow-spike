@@ -131,6 +131,9 @@ type payload struct {
 		} `json:"labels"`
 		PullRequest *struct{} `json:"pull_request"`
 	} `json:"issue"`
+	Comment *struct {
+		Body string `json:"body"`
+	} `json:"comment"`
 	Label *struct {
 		Name string `json:"name"`
 	} `json:"label"`
@@ -195,6 +198,9 @@ func Reduce(id, event string, body []byte) (wf.Event, error) {
 	switch {
 	case p.PullRequest != nil:
 		ev.PR, ev.HeadSHA, ev.Branch, ev.Reason = p.PullRequest.Number, p.PullRequest.Head.SHA, p.PullRequest.Head.Ref, p.Reason
+		if p.Label != nil {
+			ev.Label = p.Label.Name
+		}
 	case p.CheckSuite != nil:
 		ev.PR, ev.HeadSHA, ev.Branch, ev.Conclusion = first(p.CheckSuite.PullRequests), p.CheckSuite.HeadSHA, p.CheckSuite.HeadBranch, p.CheckSuite.Conclusion
 		if ev.PR == 0 {
@@ -229,6 +235,9 @@ func Reduce(id, event string, body []byte) (wf.Event, error) {
 		}
 	case p.Issue != nil:
 		ev.PR = p.Issue.Number
+		if p.Comment != nil && strings.TrimSpace(p.Comment.Body) == "/restart" && p.Action == "created" {
+			ev.Command = wf.LabelRestart
+		}
 	case event == "push":
 		ev.Branch, ev.HeadSHA = strings.TrimPrefix(p.Ref, "refs/heads/"), p.After
 	}
