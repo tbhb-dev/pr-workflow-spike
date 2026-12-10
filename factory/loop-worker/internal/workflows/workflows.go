@@ -228,12 +228,16 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 	permitCh := workflow.GetSignalChannel(ctx, wf.SigMergePermit)
 	view.Layer, view.Permit = in.Layer, in.Permit
 	var stackSeen []string
-	regDirty := true // read the registration at start, and again on opened or reopened
+	carries := map[string]string{} // head after a clean base fix -> head before
+	regDirty := true               // read the registration at start, and again on opened or reopened
 	superseded, splitPending := "", false
 	applyStack := func(s wf.StackState) {
 		var dup bool
 		if stackSeen, dup = remember(stackSeen, s.MsgID); dup {
 			return
+		}
+		if s.Kind == "base_fixed" && s.FromHead != "" && s.ToHead != "" {
+			carries[s.ToHead] = s.FromHead
 		}
 		switch {
 		case s.Kind == "supersede":
@@ -725,6 +729,11 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 			continue
 		}
 
+		// The clean base-merge rule, extended to a predecessor's tip: a GO at the head before a clean base fix carries.
+		if from, ok := carries[st.HeadSHA]; ok && stk && verdictAt[from] == wf.VerdictApprove && verdictAt[st.HeadSHA] == "" {
+			verdictAt[st.HeadSHA] = wf.VerdictApprove
+			note(fmt.Sprintf("GO at %s carried to %s across a clean base fix (predecessor tip)", short(from), short(st.HeadSHA)))
+		}
 		// CI green at this head.
 		if st.BlockedAtHead || verdictAt[st.HeadSHA] == wf.VerdictRequestChanges {
 			view.Stage = "changes_requested"

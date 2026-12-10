@@ -54,16 +54,23 @@ func stackStart(ctx context.Context, args []string) error {
 		MarkTerminal: !*asWritten, Idle: *idle, T: cfg.T, Hosts: cfg.AgentHosts, Class: cfg.Class}
 	if *delay != "" {
 		p := strings.SplitN(*delay, ":", 2)
-		n, err := strconv.Atoi(p[0])
-		if err != nil || n < 1 || n > len(cut) || len(p) != 2 {
-			return errors.New("--bind-delay LAYER:DURATION")
+		if len(p) != 2 {
+			return errors.New("--bind-delay LAYER:DURATION or all:DURATION")
 		}
 		d, err := time.ParseDuration(p[1])
 		if err != nil {
 			return err
 		}
 		in.BindDelay = make([]time.Duration, len(cut))
-		in.BindDelay[n-1] = d
+		if p[0] == "all" {
+			for i := range in.BindDelay {
+				in.BindDelay[i] = d
+			}
+		} else if n, err := strconv.Atoi(p[0]); err != nil || n < 1 || n > len(cut) {
+			return errors.New("--bind-delay LAYER:DURATION or all:DURATION")
+		} else {
+			in.BindDelay[n-1] = d
+		}
 	}
 	run, err := tc.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: workflows.StackID(cfg.Repo, *id), TaskQueue: "loops",
 		WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE}, workflows.Stack, in)
