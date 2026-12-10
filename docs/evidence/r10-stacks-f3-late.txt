@@ -1,0 +1,153 @@
+# Round 10, F3 (lower-layer fix) and the late split. Times UTC, 2026-12-10. Condensed from Temporal history (ReadPR polling, completions, timers and budget-refused activity failures dropped), and from the GitHub timelines of the PRs.
+
+## stack/tbhb-dev/pr-workflow-spike/f3 (layers: PRs 92, 93, 94; merged 21:46:11, 22:27:43, 22:31:58)
+   1 21:22:38 WORKFLOW_EXECUTION_STARTED Stack
+   6 21:22:38 ACTIVITY_TASK_SCHEDULED PlanLayers
+  13 21:22:46 ACTIVITY_TASK_SCHEDULED RegisterBranch
+  19 21:22:46 ACTIVITY_TASK_SCHEDULED PushLayer
+  25 21:22:49 ACTIVITY_TASK_SCHEDULED OpenLayerPR
+  31 21:22:50 ACTIVITY_TASK_SCHEDULED RegisterBranch
+  37 21:22:50 ACTIVITY_TASK_SCHEDULED PushLayer
+  43 21:22:52 ACTIVITY_TASK_SCHEDULED OpenLayerPR
+  49 21:22:54 ACTIVITY_TASK_SCHEDULED RegisterBranch
+  55 21:22:54 ACTIVITY_TASK_SCHEDULED PushLayer
+  61 21:22:56 ACTIVITY_TASK_SCHEDULED OpenLayerPR
+  67 21:22:57 ACTIVITY_TASK_SCHEDULED BindLayer
+  73 21:22:57 ACTIVITY_TASK_SCHEDULED RegisterBranch
+  79 21:22:57 ACTIVITY_TASK_SCHEDULED BindLayer
+  85 21:22:58 ACTIVITY_TASK_SCHEDULED RegisterBranch
+  92 21:23:58 WORKFLOW_EXECUTION_SIGNALED layer_state
+  96 21:24:00 WORKFLOW_EXECUTION_SIGNALED layer_state
+ 104 21:37:58 ACTIVITY_TASK_SCHEDULED BindLayer
+ 110 21:37:58 ACTIVITY_TASK_SCHEDULED RegisterBranch
+ 117 21:37:58 ACTIVITY_TASK_SCHEDULED SignalStack
+ 128 21:37:59 WORKFLOW_EXECUTION_SIGNALED layer_state
+ 144 21:39:01 ACTIVITY_TASK_SCHEDULED BaseFixLayer
+ 150 21:39:03 ACTIVITY_TASK_SCHEDULED BindLayer
+ 156 21:39:03 ACTIVITY_TASK_SCHEDULED BaseFixLayer
+ 162 21:39:05 ACTIVITY_TASK_SCHEDULED BindLayer
+ 174 21:39:07 ACTIVITY_TASK_SCHEDULED BaseFixLayer
+ 187 21:39:09 WORKFLOW_EXECUTION_SIGNALED layer_state
+ 191 21:39:09 ACTIVITY_TASK_SCHEDULED BaseFixLayer
+ 199 21:39:10 WORKFLOW_EXECUTION_SIGNALED layer_state
+ 205 21:39:47 WORKFLOW_EXECUTION_SIGNALED layer_state
+ 211 21:40:25 WORKFLOW_EXECUTION_SIGNALED layer_state
+ 215 21:40:25 ACTIVITY_TASK_SCHEDULED BaseFixLayer
+ 221 21:40:29 ACTIVITY_TASK_SCHEDULED BindLayer
+ 227 21:40:29 ACTIVITY_TASK_SCHEDULED BaseFixLayer
+ 233 21:40:33 ACTIVITY_TASK_SCHEDULED BindLayer
+ 241 21:40:35 WORKFLOW_EXECUTION_SIGNALED layer_state
+ 247 21:40:36 WORKFLOW_EXECUTION_SIGNALED layer_state
+ 700 22:24:04 ACTIVITY_TASK_SCHEDULED ContainsCommit
+ 706 22:24:04 ACTIVITY_TASK_SCHEDULED RegisterBranch
+ 712 22:24:04 ACTIVITY_TASK_SCHEDULED RetargetPR
+ 718 22:24:06 ACTIVITY_TASK_SCHEDULED BindLayer
+ 731 22:24:08 WORKFLOW_EXECUTION_SIGNALED layer_state
+ 740 22:24:08 ACTIVITY_TASK_SCHEDULED SignalStack
+ 800 22:27:45 WORKFLOW_EXECUTION_SIGNALED layer_state
+ 804 22:27:45 ACTIVITY_TASK_SCHEDULED ContainsCommit
+ 810 22:27:45 ACTIVITY_TASK_SCHEDULED RegisterBranch
+ 816 22:27:45 ACTIVITY_TASK_SCHEDULED RetargetPR
+ 822 22:27:47 ACTIVITY_TASK_SCHEDULED BindLayer
+ 829 22:27:47 ACTIVITY_TASK_SCHEDULED SignalStack
+ 836 22:27:48 WORKFLOW_EXECUTION_SIGNALED layer_state
+ 874 22:35:10 ACTIVITY_TASK_SCHEDULED ContainsCommit
+ 880 22:35:11 ACTIVITY_TASK_SCHEDULED RegisterBranch
+ 886 22:35:11 ACTIVITY_TASK_SCHEDULED CloseIssue
+ 887 22:35:11 WORKFLOW_EXECUTION_SIGNALED layer_state
+ 896 22:35:12 ACTIVITY_TASK_SCHEDULED RegisterBranch
+ 902 22:35:12 ACTIVITY_TASK_SCHEDULED RegisterBranch
+ 908 22:35:12 ACTIVITY_TASK_SCHEDULED RegisterBranch
+ 915 22:35:12 WORKFLOW_EXECUTION_COMPLETED 
+
+## GitHub timelines, F3 layers
+-- PR 92
+21:21:58 committed  0d5f2406 feat(stack): layer 1 of 3
+21:38:42 committed  68eba3b7 fix(stack): correct clamp upper-bound test expectation
+21:39:56 committed  2548de4a chore: merge origin/main into agent/stk-f3-l1
+21:43:18 reviewed approved 2548de4a 
+21:46:11 merged  deabfec6 
+-- PR 93
+21:21:58 committed  b2a3c22f feat(stack): layer 2 of 3
+21:25:50 reviewed dismissed 2124d513 
+21:39:01 committed  6af50d95 Merge agent/stk-f3-l1 into agent/stk-f3-l2
+21:40:25 committed  2124d513 Merge agent/stk-f3-l1 into agent/stk-f3-l2
+21:46:13 review_dismissed   
+22:25:02 reviewed approved 2124d513 
+22:27:43 merged  32d565ab 
+-- PR 94
+21:21:58 committed  b2af9170 feat(stack): layer 3 of 3
+21:26:48 reviewed dismissed 2a6b10af 
+21:39:04 committed  72b45e97 Merge agent/stk-f3-l2 into agent/stk-f3-l3
+21:40:29 committed  2a6b10af Merge agent/stk-f3-l2 into agent/stk-f3-l3
+22:27:44 review_dismissed   
+22:28:44 reviewed approved 2a6b10af 
+22:31:58 merged  34c467f7 
+
+## pr101-c207d7 (late stack for PR 101; layers PRs 102, 103, 104)
+   1 21:31:27 WORKFLOW_EXECUTION_STARTED Stack
+   2 21:31:27 WORKFLOW_EXECUTION_SIGNALED split_requested
+   7 21:31:27 ACTIVITY_TASK_SCHEDULED PlanLayers
+  14 21:31:31 ACTIVITY_TASK_SCHEDULED RegisterBranch
+  20 21:31:31 ACTIVITY_TASK_SCHEDULED PushLayer
+  26 21:31:33 ACTIVITY_TASK_SCHEDULED OpenLayerPR
+  32 21:31:35 ACTIVITY_TASK_SCHEDULED RegisterBranch
+  38 21:31:35 ACTIVITY_TASK_SCHEDULED PushLayer
+  44 21:31:37 ACTIVITY_TASK_SCHEDULED OpenLayerPR
+  50 21:31:39 ACTIVITY_TASK_SCHEDULED RegisterBranch
+  56 21:31:39 ACTIVITY_TASK_SCHEDULED PushLayer
+  62 21:31:41 ACTIVITY_TASK_SCHEDULED OpenLayerPR
+  68 21:31:43 ACTIVITY_TASK_SCHEDULED BindLayer
+  74 21:31:43 ACTIVITY_TASK_SCHEDULED RegisterBranch
+  80 21:31:43 ACTIVITY_TASK_SCHEDULED BindLayer
+  86 21:31:43 ACTIVITY_TASK_SCHEDULED RegisterBranch
+  92 21:31:43 ACTIVITY_TASK_SCHEDULED BindLayer
+  98 21:31:43 ACTIVITY_TASK_SCHEDULED RegisterBranch
+ 104 21:31:43 ACTIVITY_TASK_SCHEDULED BindLayer
+ 110 21:31:43 ACTIVITY_TASK_SCHEDULED RegisterBranch
+ 117 21:31:43 ACTIVITY_TASK_SCHEDULED SignalStack
+ 226 21:36:59 ACTIVITY_TASK_SCHEDULED ContainsCommit
+ 232 21:36:59 ACTIVITY_TASK_SCHEDULED RegisterBranch
+ 238 21:36:59 ACTIVITY_TASK_SCHEDULED RetargetPR
+ 244 21:37:01 ACTIVITY_TASK_SCHEDULED BindLayer
+ 262 21:37:04 ACTIVITY_TASK_SCHEDULED SignalStack
+ 330 21:41:12 ACTIVITY_TASK_SCHEDULED ContainsCommit
+ 336 21:41:13 ACTIVITY_TASK_SCHEDULED RegisterBranch
+ 342 21:41:13 ACTIVITY_TASK_SCHEDULED RetargetPR
+ 348 21:41:14 ACTIVITY_TASK_SCHEDULED BindLayer
+ 360 21:41:16 ACTIVITY_TASK_SCHEDULED SignalStack
+ 685 22:23:20 ACTIVITY_TASK_SCHEDULED ContainsCommit
+ 691 22:23:21 ACTIVITY_TASK_SCHEDULED RegisterBranch
+ 697 22:23:21 ACTIVITY_TASK_SCHEDULED CloseIssue
+ 703 22:23:22 ACTIVITY_TASK_SCHEDULED RegisterBranch
+ 709 22:23:22 ACTIVITY_TASK_SCHEDULED RegisterBranch
+ 715 22:23:22 ACTIVITY_TASK_SCHEDULED RegisterBranch
+ 722 22:23:22 WORKFLOW_EXECUTION_COMPLETED 
+
+## GitHub timelines, PR 101 and its layers
+-- PR 101
+21:26:59 committed   bd6db8b0 feat(csv): add csv_read, csv_check and csv_tool packages  Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic
+21:31:28 reviewed changes_requested  bd6db8b0 VERDICT: BLOCK  Summary: PR #101 adds three Python packages in one commit: csv_read (a CSV parser), csv_check 
+21:31:46 commented  tbhb-dev-pr-workflow-spike[bot]  Superseded by a stack. Replaced by stack pr101-c207d7: #102, #103, #104
+21:31:47 closed  tbhb-dev-pr-workflow-spike[bot]  
+-- PR 102
+21:26:59 committed   0bf4d6e3 feat(stack): layer 1 of 3  CSV parser  Stack stack/tbhb-dev/pr-workflow-spike/pr101-c207d7, layer L1.
+21:34:14 reviewed approved  0bf4d6e3 VERDICT: GO  Summary: Layer 1 (CSV parser) adds factory/csv_read, a self-contained Python package with read_cs
+21:36:51 merged  tbhb-dev-pr-workflow-spike[bot] 61801540 
+21:36:51 closed  tbhb-dev-pr-workflow-spike[bot]  
+-- PR 103
+21:26:59 committed   ed62715f feat(stack): layer 2 of 3  row checks over parsed tables  Stack stack/tbhb-dev/pr-workflow-spike/pr101-c207d7,
+21:34:27 reviewed dismissed  ed62715f VERDICT: GO  Summary: Layer 2 adds factory/csv_check, a py_library with row checks over csv_read Tables (ragge
+21:36:53 review_dismissed  tbhb-dev-pr-workflow-spike[bot]  
+21:37:51 reviewed approved  ed62715f VERDICT: GO  Summary: Layer 2 of stack pr101-c207d7 adds factory/csv_check, a py_library with row checks over 
+21:40:31 merged  tbhb-dev-pr-workflow-spike[bot] 7be055da 
+21:40:31 closed  tbhb-dev-pr-workflow-spike[bot]  
+-- PR 104
+21:26:59 committed   29b69f64 feat(stack): layer 3 of 3  CSV writer and check/reformat CLI  Stack stack/tbhb-dev/pr-workflow-spike/pr101-c20
+21:35:40 reviewed changes_requested  29b69f64 VERDICT: BLOCK  Summary: Layer 3 (diff vs origin/agent/stk-pr101-c207d7-l2) adds factory/csv_tool: write_csv/f
+21:36:28 committed   092b4365 fix(csv_tool): validate the output delimiter  Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+21:39:32 reviewed dismissed  092b4365 VERDICT: GO  Summary: Layer 3 adds factory/csv_tool: write_csv/format_field, which quotes a field only when it
+21:40:33 review_dismissed  tbhb-dev-pr-workflow-spike[bot]  
+21:41:30 reviewed approved  092b4365 VERDICT: GO  Summary: Layer 3 adds factory/csv_tool: write_csv/format_field (minimal quoting, delimiter valida
+21:44:06 merged  tbhb-dev-pr-workflow-spike[bot] 15b7a1fd 
+21:44:06 closed  tbhb-dev-pr-workflow-spike[bot]  
