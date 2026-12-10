@@ -205,6 +205,28 @@ func (c *Client) Reviews(ctx context.Context, repo string, n int) ([]Review, err
 	return out, err
 }
 
+// File is one changed file of a pull request. PreviousPath is set for a rename.
+type File struct {
+	Path         string `json:"filename"`
+	PreviousPath string `json:"previous_filename"`
+	Additions    int    `json:"additions"`
+	Deletions    int    `json:"deletions"`
+}
+
+// PRFiles lists the files a pull request changes.
+func (c *Client) PRFiles(ctx context.Context, repo string, n int) ([]File, error) {
+	rp, err := repoPath(repo)
+	if err != nil {
+		return nil, err
+	}
+	var out []File
+	err = paginateInto(ctx, c, rp+"/pulls/"+strconv.Itoa(n)+"/files?per_page=100", func(f File) error {
+		out = append(out, f)
+		return nil
+	})
+	return out, err
+}
+
 // ListOpenPRs lists open pull requests (REST fields only; Mergeable is not in the list answer).
 func (c *Client) ListOpenPRs(ctx context.Context, repo string) ([]PR, error) {
 	rp, err := repoPath(repo)

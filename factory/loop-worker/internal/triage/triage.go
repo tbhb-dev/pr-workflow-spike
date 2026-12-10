@@ -3,7 +3,7 @@
 
 // Package triage classifies a failure: a CI job, a workflow or an activity. A mechanical stage (the CI
 // classifier and a rule table) goes first; only what stays unknown goes to a cheap model. The Result is the
-// whole output. This package does not call the policy engine.
+// whole output. This package does not call the policy engine; Result.RerunInput builds the rerun policy's input.
 package triage
 
 import (
@@ -314,16 +314,31 @@ func (e errBad) Error() string { return string(e) }
 
 const errTrailing = errBad("trailing text after the JSON answer")
 
-// Response is what the taxonomy implies for a class. This static table stands in for the rerun policy,
-// which replaces it.
-func Response(c Class) string {
-	switch c {
-	case FlakeInfra:
-		return "rerun"
-	case Defect:
-		return "fix_run"
-	case CheckGap, BaseDrift:
-		return "fix_forward"
+// ClassOf maps a CI classifier class onto the taxonomy; a taxonomy class is returned as is, and a class the
+// table does not know is Unknown.
+func ClassOf(c classify.Class) Class {
+	if modelClasses[Class(c)] {
+		return Class(c)
 	}
-	return "incident" // loop and unknown
+	if t, ok := ciClass[c]; ok {
+		return t
+	}
+	return Unknown
+}
+
+// RerunClassOf is the class the rerun policy is asked about for a CI job the classifier labelled c. It is
+// ClassOf, except generated_drift: the classifier says a rerun fails the same way, so it is not the taxonomy's
+// base_drift (a first-time base_drift is rerun once), it is a defect to fix.
+func RerunClassOf(c classify.Class) Class {
+	if c == classify.GeneratedDrift {
+		return Defect
+	}
+	return ClassOf(c)
+}
+
+// RerunInput is the rerun policy's input for this result. Source and confidence come from triage; the counts
+// come from the caller, which knows the job's history.
+func (r Result) RerunInput(onMain bool, priorAttempts, mainSameClass int) map[string]any {
+	return map[string]any{"class": string(r.Class), "source": r.Source, "confidence": r.Confidence,
+		"prior_attempts": priorAttempts, "main_same_class": mainSameClass, "on_main": onMain}
 }

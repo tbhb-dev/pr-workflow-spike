@@ -31,6 +31,11 @@ const (
 	ActCheckMergeable     = "CheckMergeable"
 	ActReadMainCI         = "ReadMainCI"
 	ActCloseIssue         = "CloseIssue"
+	// Policy decisions (activities, so the engines never run inside a workflow).
+	ActDecideTier   = "DecideTier"
+	ActApproveTier0 = "ApproveTier0"
+	ActDecideMerge  = "DecideMerge"
+	ActDecideRerun  = "DecideRerun"
 	// Intake and liveness.
 	ActEnsureAdmission = "EnsureAdmission"
 	ActAlive           = "AliveWorkflows"
@@ -301,4 +306,38 @@ type MergeCheck struct {
 	Skipped  bool
 	Conflict bool
 	Files    []string // the conflicting paths
+}
+
+// TierDecision is the tier policy's answer for a PR at a head. Outcome is "tier0" or "model_review"; Policy is
+// the deciding policy ids, joined.
+type TierDecision struct {
+	Outcome string
+	Policy  string
+}
+
+// MergeQuery is what the merge policy is asked before MergePR. Review fields are empty for a tier 0 PR.
+type MergeQuery struct {
+	Head, CIConclusion, CIHead             string
+	MakerRunID, MakerModel                 string
+	ReviewVerdict, ReviewHead, ReviewRunID string
+	ReviewModel                            string
+	Tier0                                  bool
+	AppApprovedHead                        string
+}
+
+// RerunQuery is one failed job put to the rerun policy. Class is the CI classifier's class.
+type RerunQuery struct {
+	Job           string
+	Class         string
+	PriorAttempts int
+	MainSameClass int
+	OnMain        bool
+}
+
+// PolicyResult is a policy's answer in a form a workflow can record. An error from the engine is a deny with
+// the error as the reason.
+type PolicyResult struct {
+	Allow   bool
+	Outcome string
+	Reason  string
 }

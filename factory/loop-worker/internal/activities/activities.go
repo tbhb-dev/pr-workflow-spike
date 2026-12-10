@@ -34,6 +34,7 @@ import (
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/ghclient"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/launcher"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/lease"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/policy"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/telemetry"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/workflows"
@@ -44,7 +45,8 @@ type A struct {
 	Cfg      *config.Config
 	GH       *ghclient.Client
 	Reviews  *ghclient.Client // the reviews App: posts the model review run's review; nil = comment as the spike App
-	Auto     *ghclient.Client // the tier 0 approver App: wired, used only for a mechanical tier 0 PR (none yet)
+	Auto     *ghclient.Client // the tier 0 approver App: approves a PR the tier policy puts at tier 0 (policy.go)
+	Policy   policy.Engine    // the loaded policy set; nil denies every decision
 	Leases   *lease.Table
 	Launcher launcher.Launcher
 	TC       client.Client
