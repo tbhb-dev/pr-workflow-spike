@@ -95,3 +95,29 @@ func (s *server) buildFor(ctx context.Context, prID string) string {
 	}
 	return ""
 }
+
+var (
+	repoRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	numRe  = regexp.MustCompile(`^[0-9]+$`)
+)
+
+// prURL is the GitHub page of pull request n in repo (owner/repo); "" when either is missing or malformed.
+func prURL(repo, n string) string {
+	if !repoRe.MatchString(repo) || !numRe.MatchString(n) {
+		return ""
+	}
+	return "https://github.com/" + repo + "/pull/" + n
+}
+
+// prFromID splits a PR workflow id, pr/<owner>/<repo>/<n>, into its repo and number.
+func prFromID(id string) (repo, n string) {
+	rest, ok := strings.CutPrefix(id, "pr/")
+	if !ok {
+		return "", ""
+	}
+	i := strings.LastIndex(rest, "/")
+	if i < 0 {
+		return "", ""
+	}
+	return rest[:i], rest[i+1:]
+}

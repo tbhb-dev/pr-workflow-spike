@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+[project]
+name = "ini_fmt"
+version = "0.1.0"
+description = "Spike package: format and lint INI files."
+requires-python = ">=3.13"

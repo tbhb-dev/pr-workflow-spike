@@ -37,6 +37,8 @@ type Spec struct {
 	RunKey   string `json:"run_key,omitempty"` // the workflow's key for this run: scopes the run's agent token
 	// Traceparent is the agent run's own trace root; the run's CLI calls carry it so they join that trace.
 	Traceparent string `json:"traceparent,omitempty"`
+	// Load pins the run to the account named by SPIKE_LOAD_ACCOUNT, with no fallback.
+	Load bool `json:"load,omitempty"`
 }
 
 // ProfileTriage is the run kind that classifies one failure: a Haiku-class, single-shot, read-only run.
