@@ -149,6 +149,16 @@ func setStage(ctx workflow.Context, stage string) {
 	_ = workflow.UpsertTypedSearchAttributes(ctx, temporal.NewSearchAttributeKeyString(wf.SAStage).ValueSet(stage))
 }
 
+// markProgress upserts LastProgress with the workflow time, for the `stalled` command. The version marker keeps
+// histories recorded before it replayable.
+func markProgress(ctx workflow.Context) {
+	if workflow.GetVersion(ctx, "last-progress", workflow.DefaultVersion, 1) < 1 {
+		return
+	}
+	_ = workflow.UpsertTypedSearchAttributes(ctx,
+		temporal.NewSearchAttributeKeyString(wf.SALastProgress).ValueSet(workflow.Now(ctx).UTC().Format(time.RFC3339)))
+}
+
 // seen keeps the last maxSeen delivery IDs.
 func remember(seen []string, id string) ([]string, bool) {
 	for _, s := range seen {
@@ -192,6 +202,7 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 		temporal.NewSearchAttributeKeyString(wf.SARepo).ValueSet(in.Repo),
 		temporal.NewSearchAttributeKeyString(wf.SAPR).ValueSet(fmt.Sprint(in.PR)),
 		temporal.NewSearchAttributeKeyString(wf.SALoop).ValueSet("pr"))
+	markProgress(ctx) // opened
 
 	// Agent reports update the view. A verdict also reaches the review step that waits for it (verdictCh)
 	// and ends that step. The version markers keep older histories replayable.

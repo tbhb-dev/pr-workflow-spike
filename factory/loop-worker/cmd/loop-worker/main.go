@@ -18,7 +18,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: loop-worker serve|launcher-shim|probe|send|replay|applied|triage-seed|gh [flags]")
+		fmt.Fprintln(os.Stderr, "usage: loop-worker serve|launcher-shim|probe|send|replay|applied|triage-seed|stalled|gh [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -39,6 +39,8 @@ func main() {
 		err = appsCheck(ctx, os.Args[2:])
 	case "push":
 		err = pushCmd(ctx, os.Args[2:])
+	case "stalled":
+		err = stalled(ctx, os.Args[2:])
 	case "applied":
 		err = applied(ctx, os.Args[2:])
 	case "triage-seed":

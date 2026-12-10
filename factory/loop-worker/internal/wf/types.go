@@ -57,6 +57,8 @@ const (
 	SAPR    = "TbhbPR"
 	SARepo  = "TbhbRepo"
 	SALoop  = "TbhbLoop"
+	// SALastProgress is a Keyword holding an RFC 3339 time: the last state transition a PR workflow recorded.
+	SALastProgress = "TbhbLastProgress"
 )
 
 // Event is what the NATS consumer hands a workflow: one GitHub delivery, reduced.
