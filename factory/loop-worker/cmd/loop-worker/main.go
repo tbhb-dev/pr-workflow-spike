@@ -41,6 +41,8 @@ func main() {
 		err = pushCmd(ctx, os.Args[2:])
 	case "applied":
 		err = applied(ctx, os.Args[2:])
+	case "load":
+		err = loadCmd(ctx, os.Args[2:])
 	case "triage-seed":
 		err = triageSeed(ctx, os.Args[2:])
 	default:
