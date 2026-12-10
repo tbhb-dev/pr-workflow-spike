@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "csv_check",
+    srcs = glob(["src/csv_check/*.py"]),
+    imports = ["src"],
+    deps = ["//factory/csv_read"],
+    visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "test_checks",
+    size = "small",
+    srcs = ["tests/test_checks.py"],
+    main = "tests/test_checks.py",
+    deps = [":csv_check", "//factory/csv_read"],
+)
