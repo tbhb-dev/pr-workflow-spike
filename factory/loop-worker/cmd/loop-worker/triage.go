@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/policy"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/triage"
 )
 
@@ -27,6 +28,10 @@ func triageSeed(ctx context.Context, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	pol, err := policy.Load(os.Stderr)
+	if err != nil {
+		return err
+	}
 	tr := &triage.Triager{Model: seedAsker{}, State: *state, Logger: slog.New(slog.NewJSONHandler(os.Stderr, nil))}
 	seeds := []triage.Failure{
 		{Kind: "ci", Job: "build", Log: "The runner has received a shutdown signal"},
@@ -39,8 +44,11 @@ func triageSeed(ctx context.Context, args []string) error {
 	}
 	for _, f := range seeds {
 		r := tr.Triage(ctx, f)
-		fmt.Printf("%-8s class=%-11s source=%-5s conf=%.2f rule=%-18s response=%-11s %s\n",
-			f.Kind, r.Class, r.Source, r.Confidence, r.Rule, triage.Response(r.Class), r.Reason)
+		d, err := pol.Decide(ctx, policy.KindRerun, r.RerunInput(f.OnMain, 0, 0))
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%-8s class=%-11s source=%-5s decision=%-11s %s\n", f.Kind, r.Class, r.Source, d.Outcome, r.Reason)
 	}
 	return nil
 }

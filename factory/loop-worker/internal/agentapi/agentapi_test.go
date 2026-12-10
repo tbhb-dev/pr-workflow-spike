@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/policy"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/runid"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/workflows"
@@ -83,7 +84,11 @@ func newEnv(t *testing.T, state string) *env {
 	d := t.TempDir()
 	e := &env{dir: d, fs: &fakeSignaler{state: state}, fp: &fakePub{},
 		reg: &runid.Registry{Dir: filepath.Join(d, "identities"), RunsDir: filepath.Join(d, "runs")}}
-	e.srv = httptest.NewServer(Handler(e.reg, e.fs, e.fp))
+	pol, err := policy.Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv = httptest.NewServer(Handler(e.reg, e.fs, e.fp, pol))
 	t.Cleanup(e.srv.Close)
 	return e
 }
@@ -128,7 +133,7 @@ var routes = []struct{ m, p, b string }{
 
 // A run's report lands on its own PR workflow, carrying the run's identity from the service, not the caller.
 func TestReportLandsOnItsStep(t *testing.T) {
-	e := newEnv(t, `{"Stage":"fix","Head":"abc"}`)
+	e := newEnv(t, `{"Stage":"fix","Head":"abc","Branch":"agent/x"}`)
 	a := e.mint(t, keyA)
 	code, out := call(t, e.srv, "POST", "/agent/v1/signal", a.id, a.tok, `{"kind":"fix-pushed","note":"done"}`)
 	if code != 200 || out["workflow"] != "pr/tbhb-dev/pr-workflow-spike/7" {
@@ -149,7 +154,7 @@ func TestReportLandsOnItsStep(t *testing.T) {
 
 // A call that names another run's step is refused, and so is a kind the step does not report.
 func TestRunReportsOnlyOnItsOwnStep(t *testing.T) {
-	e := newEnv(t, `{"Stage":"review","Head":"abc"}`)
+	e := newEnv(t, `{"Stage":"review","Head":"abc","Branch":"agent/x"}`)
 	a, rev := e.mint(t, keyA), e.mint(t, keyRev)
 	for _, other := range []string{keyB, keyRev, rev.id, rev.name, "pr/tbhb-dev/pr-workflow-spike/8"} {
 		code, out := call(t, e.srv, "POST", "/agent/v1/signal", a.id, a.tok, `{"kind":"fix-pushed","run":"`+other+`"}`)
@@ -180,7 +185,7 @@ func TestRunReportsOnlyOnItsOwnStep(t *testing.T) {
 
 // Forged credentials and ended runs are refused on every route, and nothing reaches the workflow.
 func TestForgedAndEndedCallsRefused(t *testing.T) {
-	e := newEnv(t, `{"Stage":"fix","Head":"abc"}`)
+	e := newEnv(t, `{"Stage":"fix","Head":"abc","Branch":"agent/x"}`)
 	a, b, gone := e.mint(t, keyA), e.mint(t, keyB), e.mint(t, keyRev)
 	if err := e.reg.End(gone.name); err != nil {
 		t.Fatal(err)
@@ -227,7 +232,7 @@ func TestForgedAndEndedCallsRefused(t *testing.T) {
 
 // Two runs on different PRs report at once: each report reaches its own PR workflow only, as its own run.
 func TestConcurrentRunsCannotCrossReport(t *testing.T) {
-	e := newEnv(t, `{"Stage":"fix","Head":"abc"}`)
+	e := newEnv(t, `{"Stage":"fix","Head":"abc","Branch":"agent/x"}`)
 	a, b := e.mint(t, keyA), e.mint(t, keyB)
 	const n = 25
 	var wg sync.WaitGroup
@@ -266,7 +271,7 @@ func TestConcurrentRunsCannotCrossReport(t *testing.T) {
 }
 
 func TestRequests(t *testing.T) {
-	e := newEnv(t, `{"Stage":"review","Head":"abc"}`)
+	e := newEnv(t, `{"Stage":"review","Head":"abc","Branch":"agent/x"}`)
 	rev, build := e.mint(t, keyRev), e.mint(t, keyBuild)
 	tests := []struct {
 		name, method, path string
@@ -323,5 +328,26 @@ func TestNextFollowsRunState(t *testing.T) {
 	_, act := call(t, e.srv, "GET", "/agent/v1/next", rev.id, rev.tok, "")
 	if !strings.Contains(act["step"], "spike verdict") {
 		t.Fatalf("active run keeps the stage's step: %v", act)
+	}
+}
+
+// The policy decides after the identity checks: a push to a branch outside agent/ and a verdict with no head
+// to bind to are refused, and nothing reaches the workflow.
+func TestPolicyDeniesWhatItDoesNotPermit(t *testing.T) {
+	for name, c := range map[string]struct {
+		state, key, body string
+		path             string
+	}{
+		"push to a non-agent branch": {`{"Stage":"fix","Head":"abc","Branch":"main"}`, keyA, `{"kind":"fix-pushed"}`, "/agent/v1/signal"},
+		"verdict without a head":     {`{"Stage":"review","Head":"","Branch":"agent/x"}`, keyRev, `{"kind":"approve","note":"ok"}`, "/agent/v1/verdict"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, c.state)
+			r := e.mint(t, c.key)
+			code, out := call(t, e.srv, "POST", c.path, r.id, r.tok, c.body)
+			if code != http.StatusForbidden || out["error"] != "policy-denied" || e.fs.count() != 0 {
+				t.Fatalf("%d %v, signals=%d", code, out, e.fs.count())
+			}
+		})
 	}
 }

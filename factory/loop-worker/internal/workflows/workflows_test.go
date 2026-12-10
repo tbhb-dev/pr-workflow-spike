@@ -26,11 +26,15 @@ var testT = config.Timeouts{
 
 // fakeGH serves ReadPR from a function of the call count, and records the other GitHub activities.
 type fakeGH struct {
-	read   func(n int) wf.PRState
-	n      int
-	main   func(n int) wf.MainState // main's CI after the merge; nil means green
-	mn     int
-	closed []int
+	read      func(n int) wf.PRState
+	n         int
+	main      func(n int) wf.MainState // main's CI after the merge; nil means green
+	tier      string                   // the tier policy's outcome; "" means model_review
+	approved  []string                 // heads the auto App approved
+	merges    []wf.MergeQuery          // what the merge policy was asked
+	denyMerge bool
+	mn        int
+	closed    []int
 }
 
 func (f *fakeGH) ReadMainCI(context.Context, string, int) (wf.MainState, error) {
@@ -53,6 +57,41 @@ func (f *fakeGH) Record(context.Context, string, string) error               { r
 func (f *fakeGH) Comment(context.Context, string, int, string) error         { return nil }
 func (f *fakeGH) Merge(context.Context, string, int, string) (string, error) { return "enqueued", nil }
 
+func (f *fakeGH) DecideTier(context.Context, string, int, string) (wf.TierDecision, error) {
+	if f.tier == "" {
+		return wf.TierDecision{Outcome: "model_review"}, nil
+	}
+	return wf.TierDecision{Outcome: f.tier, Policy: "tier-0"}, nil
+}
+func (f *fakeGH) ApproveTier0(_ context.Context, _ string, _ int, head, _ string) error {
+	f.approved = append(f.approved, head)
+	return nil
+}
+func (f *fakeGH) DecideMerge(_ context.Context, q wf.MergeQuery) (wf.PolicyResult, error) {
+	f.merges = append(f.merges, q)
+	if f.denyMerge {
+		return wf.PolicyResult{Outcome: "deny", Reason: "merge-ci-green-at-head"}, nil
+	}
+	return wf.PolicyResult{Allow: true, Outcome: "allow"}, nil
+}
+
+// DecideRerun is the rerun policy's table for the classes the tests use: an infrastructure class reruns
+// on its first failure and needs a fix after; anything else needs a fix.
+func (f *fakeGH) DecideRerun(_ context.Context, qs []wf.RerunQuery) ([]wf.PolicyResult, error) {
+	out := make([]wf.PolicyResult, len(qs))
+	for i, q := range qs {
+		out[i] = wf.PolicyResult{Outcome: "fix_run", Reason: "fix-run-deterministic"}
+		if infra[q.Class] && q.PriorAttempts == 0 {
+			out[i] = wf.PolicyResult{Allow: true, Outcome: "rerun", Reason: "rerun-flake-infra"}
+		} else if infra[q.Class] {
+			out[i] = wf.PolicyResult{Outcome: "fix_run", Reason: "fix-run-repeat"}
+		}
+	}
+	return out, nil
+}
+
+var infra = map[string]bool{"runner_lost": true, "network": true, "cache_io": true, "github_5xx": true, "timeout": true, "flake_infra": true}
+
 func newEnv(t *testing.T, f *fakeGH) *testsuite.TestWorkflowEnvironment {
 	var s testsuite.WorkflowTestSuite
 	env := s.NewTestWorkflowEnvironment()
@@ -65,6 +104,10 @@ func newEnv(t *testing.T, f *fakeGH) *testsuite.TestWorkflowEnvironment {
 	env.RegisterActivityWithOptions(f.ReadMainCI, activity.RegisterOptions{Name: wf.ActReadMainCI})
 	env.RegisterActivityWithOptions(f.CloseIssue, activity.RegisterOptions{Name: wf.ActCloseIssue})
 	env.RegisterActivityWithOptions(f.Merge, activity.RegisterOptions{Name: wf.ActMergePR})
+	env.RegisterActivityWithOptions(f.DecideTier, activity.RegisterOptions{Name: wf.ActDecideTier})
+	env.RegisterActivityWithOptions(f.ApproveTier0, activity.RegisterOptions{Name: wf.ActApproveTier0})
+	env.RegisterActivityWithOptions(f.DecideMerge, activity.RegisterOptions{Name: wf.ActDecideMerge})
+	env.RegisterActivityWithOptions(f.DecideRerun, activity.RegisterOptions{Name: wf.ActDecideRerun})
 	return env
 }
 

@@ -19,6 +19,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/config"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/policy"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
 )
 
@@ -75,10 +76,13 @@ type PRView struct {
 	Fixes    int
 	Bases    int
 	Reviews  int
-	Requeues int // merge-queue ejections for failed checks handled since the head last changed
-	Applied  []string
-	Children []string
-	Agent    []wf.AgentSignal // the last maxAgent reports from agent runs
+	Requeues int    // merge-queue ejections for failed checks handled since the head last changed
+	Branch   string // the PR's head branch
+	// ReviewTier is 0 once the tier policy put the PR at tier 0 (auto-approved, no review run); nil otherwise.
+	ReviewTier *int
+	Applied    []string
+	Children   []string
+	Agent      []wf.AgentSignal // the last maxAgent reports from agent runs
 	// Verdicts maps a run key to the verdict kind its agent reported; Active is the run the workflow waits on.
 	Verdicts map[string]string
 	Active   string
@@ -393,8 +397,12 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 			}
 		}
 	}
-	verdictAt := map[string]string{} // head SHA -> verdict kind from an agent run
-	noteAt := map[string]string{}    // head SHA -> the review run's own note, the fix brief when GitHub holds no CHANGES_REQUESTED body
+	verdictAt := map[string]string{}   // head SHA -> verdict kind from an agent run
+	noteAt := map[string]string{}      // head SHA -> the review run's own note, the fix brief when GitHub holds no CHANGES_REQUESTED body
+	tierAt := map[string]string{}      // head SHA -> the tier policy's outcome, asked once per head
+	tier0At := map[string]string{}     // head SHA -> the policy id that put it at tier 0 and had the auto App approve
+	reviewRunAt := map[string]string{} // head SHA -> the review run that gave the verdict
+	denied := map[string]bool{}        // head SHA -> the merge policy's denial was already recorded
 
 	var lastHead string
 	var ciDeadline time.Time
@@ -443,7 +451,7 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 				view.Requeues = 0 // a new head is a new try at the queue
 			}
 			lastHead = st.HeadSHA
-			view.Head = st.HeadSHA
+			view.Head, view.Branch = st.HeadSHA, st.HeadRef
 			ciDeadline = workflow.Now(ctx).Add(in.T.CIWait)
 		}
 
@@ -490,6 +498,18 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 				for _, j := range jobs {
 					flake = flake && j.Rerunnable
 					detail += fmt.Sprintf("- %s: %s (%s)\n", j.Job, j.Class, j.Evidence)
+				}
+				if flake && workflow.GetVersion(ctx, "policy-rerun-queue", workflow.DefaultVersion, 1) >= 1 {
+					// The rerun policy decides: the first ejection of a commit may be a flake, a repeat is not.
+					qs := make([]wf.RerunQuery, len(jobs))
+					for i, j := range jobs {
+						qs[i] = wf.RerunQuery{Job: j.Job, Class: j.Class, PriorAttempts: view.Requeues - 1}
+					}
+					var rs []wf.PolicyResult
+					flake = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActDecideRerun, qs).Get(ctx, &rs) == nil && len(rs) == len(qs)
+					for _, r := range rs {
+						flake = flake && r.Outcome == policy.OutcomeRerun
+					}
 				}
 				note(fmt.Sprintf("merge group failed (run %d): flake=%t", mergeGroupRun, flake))
 				mergeGroupRun = 0
@@ -625,6 +645,31 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 			continue
 		}
 		if !st.ApprovedAtHead && verdictAt[st.HeadSHA] != wf.VerdictApprove {
+			// The tier policy decides once per head whether the auto-reviews App approves alone. Any failure
+			// of the decision or the approval means a model review, never a skipped one.
+			if tierAt[st.HeadSHA] == "" && workflow.GetVersion(ctx, "policy-tier", workflow.DefaultVersion, 1) >= 1 {
+				tierAt[st.HeadSHA] = policy.OutcomeModelReview
+				var td wf.TierDecision
+				if terr := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 3), wf.ActDecideTier, in.Repo, in.PR, st.HeadSHA).Get(ctx, &td); terr != nil {
+					log.Warn("tier decision failed; model review", "error", terr)
+				} else if td.Outcome == policy.OutcomeTier0 {
+					aerr := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 3), wf.ActApproveTier0, in.Repo, in.PR, st.HeadSHA, td.Policy).Get(ctx, nil)
+					if aerr != nil {
+						log.Warn("tier 0 approval failed; model review", "error", aerr)
+					} else {
+						tierAt[st.HeadSHA], tier0At[st.HeadSHA] = policy.OutcomeTier0, td.Policy
+						verdictAt[st.HeadSHA] = wf.VerdictApprove
+						zero := 0
+						view.ReviewTier = &zero
+						note("tier 0: approved by policy " + td.Policy + "; no review run")
+						now := workflow.Now(ctx).UnixMilli()
+						view.Life.firstVerdict(ctx, in, st.HeadSHA)
+						lifeEvent(ctx, in.Repo, view.Life.Issue, in.PR, st.HeadSHA, "review_tier", now, "review_tier", 0, "policy", td.Policy)
+						waitFor(30 * time.Second) // let GitHub show the approval
+						continue
+					}
+				}
+			}
 			if view.QuotaEvents >= maxQuotaEvents {
 				view.Stage = "parked_quota"
 				stageChanged(ctx, in, &view)
@@ -648,6 +693,7 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 			if res.Verdict != "" {
 				verdictAt[st.HeadSHA] = res.Verdict
 				noteAt[st.HeadSHA] = res.VerdictNote
+				reviewRunAt[st.HeadSHA] = res.Key
 				note(fmt.Sprintf("verdict %s from %s ended the review step", res.Verdict, res.Key))
 				// One identity authors and posts here, and GitHub refuses its approval of its own PR, so the
 				// review lands as a comment at the head; the workflow's verdict is the gate (F22).
@@ -688,9 +734,27 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 			continue
 		}
 
-		// Approved at the head, CI green, mergeable: through the queue.
+		// Approved at the head, CI green, mergeable: the merge policy, then through the queue.
 		view.Stage = "merge"
 		stageChanged(ctx, in, &view)
+		if workflow.GetVersion(ctx, "policy-merge", workflow.DefaultVersion, 1) >= 1 {
+			q := mergeQuery(st, tier0At[st.HeadSHA], reviewRunAt[st.HeadSHA])
+			var mr wf.PolicyResult
+			if merr := workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 3), wf.ActDecideMerge, q).Get(ctx, &mr); merr != nil {
+				mr = wf.PolicyResult{Outcome: policy.OutcomeDeny, Reason: "the merge policy could not be asked: " + merr.Error()}
+			}
+			if !mr.Allow {
+				if !denied[st.HeadSHA] {
+					denied[st.HeadSHA] = true
+					why := "merge denied by policy at " + st.HeadSHA + ": " + mr.Reason
+					note(why)
+					view.LastError = why
+					_ = workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActComment, in.Repo, in.PR, why).Get(ctx, nil)
+				}
+				waitFor(in.T.Reconcile)
+				continue
+			}
+		}
 		var out string
 		err = workflow.ExecuteActivity(act(ctx, "loops-github", 2*time.Minute, 0, 5), wf.ActMergePR, in.Repo, in.PR, st.HeadSHA).Get(ctx, &out)
 		if err != nil {
@@ -699,6 +763,32 @@ func PR(ctx workflow.Context, in PRInput) (prErr error) {
 			waitFor(in.T.Reconcile)
 		}
 	}
+}
+
+// Roles stand in for the models of the maker and the reviewer: the service does not record which model a run
+// used, so the merge policy's "reviewer model differs from the maker's" check sees two fixed labels.
+const (
+	makerRunID  = "maker"
+	makerModel  = "maker-model"
+	reviewModel = "review-model"
+	// githubReview is the review run id when the approval at the head came from GitHub and this incarnation
+	// holds no run for it (after continue-as-new, or a reconciled review).
+	githubReview = "github-review"
+)
+
+// mergeQuery is what the merge policy is asked for a PR whose head st is green. A tier 0 PR (tier0 is the policy
+// id) was approved by the auto App with no review run; any other has a model review's approval at the head.
+func mergeQuery(st wf.PRState, tier0, reviewRun string) wf.MergeQuery {
+	q := wf.MergeQuery{Head: st.HeadSHA, CIConclusion: st.CI, CIHead: st.HeadSHA, MakerRunID: makerRunID, MakerModel: makerModel}
+	if tier0 != "" {
+		q.Tier0, q.AppApprovedHead = true, st.HeadSHA
+		return q
+	}
+	if reviewRun == "" {
+		reviewRun = githubReview
+	}
+	q.ReviewVerdict, q.ReviewHead, q.ReviewRunID, q.ReviewModel = "GO", st.HeadSHA, reviewRun, reviewModel
+	return q
 }
 
 // runChild starts a run child and waits for it. The parent only reads the result.
@@ -1191,6 +1281,58 @@ func decideMain(j wf.MainJob, reran bool) (decision, reason string) {
 	return "fix", "class " + j.Class + " is not rerunnable"
 }
 
+// askRerun puts each failed job of main's CI that this merge did not break to the rerun policy, in one activity.
+// A job already red before the merge is attributed (attach) and not asked. A job whose history on main shows it
+// flaking is asked as flake_infra. The result is nil when the activity fails, which the caller reads as no answer.
+func askRerun(ctx workflow.Context, ms wf.MainState, reran map[string]bool) map[string]wf.PolicyResult {
+	var qs []wf.RerunQuery
+	for _, j := range ms.Jobs {
+		if j.PrevRed {
+			continue
+		}
+		q := wf.RerunQuery{Job: j.Job, Class: j.Class, OnMain: true}
+		if j.Flaky {
+			q.Class = "flake_infra"
+		}
+		if reran[ms.SHA+"/"+j.Job] {
+			q.PriorAttempts = 1
+		}
+		qs = append(qs, q)
+	}
+	out := map[string]wf.PolicyResult{}
+	if len(qs) == 0 {
+		return out
+	}
+	var rs []wf.PolicyResult
+	if err := workflow.ExecuteActivity(act(ctx, "loops-github", time.Minute, 0, 3), wf.ActDecideRerun, qs).Get(ctx, &rs); err != nil || len(rs) != len(qs) {
+		for _, q := range qs { // no answer is an incident: nothing is rerun
+			out[q.Job] = wf.PolicyResult{Outcome: policy.OutcomeIncident, Reason: "the rerun policy could not be asked"}
+		}
+		return out
+	}
+	for i, q := range qs {
+		out[q.Job] = rs[i]
+	}
+	return out
+}
+
+// mainDecision turns the rerun policy's outcome for a failed job of main's CI into the workflow's decision:
+// attach (already red before the merge, never asked), rerun, none, or fix for everything that needs a fix.
+func mainDecision(j wf.MainJob, r wf.PolicyResult) (decision, reason string) {
+	if j.PrevRed {
+		return "attach", "the job was already red on the commit before the merge"
+	}
+	why := "policy " + r.Reason + ": class " + j.Class
+	if j.Flaky {
+		why += ", the job's history on main shows it flaking"
+	}
+	switch r.Outcome {
+	case policy.OutcomeRerun, policy.OutcomeNone:
+		return r.Outcome, why
+	}
+	return "fix", why + " (" + r.Outcome + ")"
+}
+
 func (v *PRView) decided(d MainDecision) {
 	for _, x := range v.Main {
 		if x == d {
@@ -1244,9 +1386,16 @@ func mainStep(ctx workflow.Context, in PRInput, view *PRView, st wf.PRState, dra
 		}
 		var rerun []int64
 		var attached, fix []string
+		var byPolicy map[string]wf.PolicyResult // job -> the rerun policy's answer
+		if workflow.GetVersion(ctx, "policy-rerun", workflow.DefaultVersion, 1) >= 1 {
+			byPolicy = askRerun(ctx, ms, reran)
+		}
 		for _, j := range ms.Jobs {
 			key := ms.SHA + "/" + j.Job
 			d, why := decideMain(j, reran[key])
+			if byPolicy != nil {
+				d, why = mainDecision(j, byPolicy[j.Job])
+			}
 			view.decided(MainDecision{SHA: ms.SHA, Job: j.Job, Class: j.Class, Decision: d, Reason: why})
 			switch d {
 			case "rerun":

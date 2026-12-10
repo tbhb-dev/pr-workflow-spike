@@ -30,6 +30,7 @@ import (
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/launcher"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/lease"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/model"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/policy"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/redeliver"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/router"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/runid"
@@ -130,6 +131,11 @@ func serve(ctx context.Context, args []string) error {
 		defer cancel()
 		tel.Shutdown(sctx) // flush spans, metrics and logs on exit
 	}()
+	// The policy files must load and validate before anything is served; a failure ends the start (fail closed).
+	pol, err := policy.Load(os.Stderr)
+	if err != nil {
+		return fmt.Errorf("policy: %w", err)
+	}
 	bus, err := events.Connect(ctx, cfg.NATSURL)
 	if err != nil {
 		return fmt.Errorf("nats: %w", err)
@@ -168,7 +174,7 @@ func serve(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		a := &activities.A{Cfg: cfg, GH: gh, Leases: table, Launcher: ln, TC: tc, Bus: bus, CapMax: cfg.RunCap}
+		a := &activities.A{Cfg: cfg, GH: gh, Leases: table, Launcher: ln, TC: tc, Bus: bus, CapMax: cfg.RunCap, Policy: pol}
 		// The reviews App and the tier 0 App act as themselves; each key is read from 1Password at startup and
 		// kept in memory.
 		if cfg.ReviewsOPRef != "" {
@@ -257,7 +263,7 @@ func serve(ctx context.Context, args []string) error {
 		go func() { errc <- ui.ListenLocal(ctx, cfg.UIAddr, ui.New(d)) }()
 	}
 	if cfg.AgentAPI {
-		h := agentapi.Handler(identities(cfg), temporalSignaler{tc}, bus)
+		h := agentapi.Handler(identities(cfg), temporalSignaler{tc}, bus, pol)
 		go func() { errc <- ui.ListenLocal(ctx, cfg.AgentAPIAddr, h) }()
 	}
 	go reportStatus(ctx, cfg, bus, table, roles, queues)
@@ -329,6 +335,7 @@ func startWorkers(cfg *config.Config, tc client.Client, a *activities.A, table *
 		wf.ActComment: a.Comment, wf.ActPostReview: a.PostReview, wf.ActRecordApply: a.RecordApplied, wf.ActSignalPR: a.SignalPR,
 		wf.ActClassifyFailedJobs: a.ClassifyFailedJobs, wf.ActReadReview: a.ReadReview, wf.ActReconcileReview: a.ReconcileReview, wf.ActCheckMergeable: a.CheckMergeable,
 		wf.ActReadMainCI: a.ReadMainCI, wf.ActRerunCI: a.RerunCI, wf.ActCloseIssue: a.CloseIssue,
+		wf.ActDecideTier: a.DecideTier, wf.ActApproveTier0: a.ApproveTier0, wf.ActDecideMerge: a.DecideMerge, wf.ActDecideRerun: a.DecideRerun,
 		workflows.ActSignalLifeMeta: a.SignalLifeMeta} {
 		w.RegisterActivityWithOptions(f, activityName(n))
 	}

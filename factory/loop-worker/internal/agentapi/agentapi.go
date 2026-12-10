@@ -18,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/policy"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/runid"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/telemetry"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
@@ -39,9 +40,10 @@ type Publisher interface {
 	PublishAgent(kind string, data []byte) error
 }
 
-// Handler serves /agent/v1/*.
-func Handler(reg *runid.Registry, s Signaler, p Publisher) http.Handler {
-	h := &api{reg: reg, s: s, p: p}
+// Handler serves /agent/v1/*. pol decides, for every call a run makes that the authz policy covers (a verdict,
+// a push, reading the review), whether it may; the identity checks stay as the input to that decision.
+func Handler(reg *runid.Registry, s Signaler, p Publisher, pol policy.Engine) http.Handler {
+	h := &api{reg: reg, s: s, p: p, pol: pol}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /agent/v1/progress", h.report("progress", nil))
 	mux.HandleFunc("POST /agent/v1/signal", h.report("", map[string]bool{"ready-for-review": true, "fix-pushed": true, "needs-human": true}))
@@ -76,6 +78,42 @@ type api struct {
 	reg *runid.Registry
 	s   Signaler
 	p   Publisher
+	pol policy.Engine
+}
+
+// policyKind is the kind segment of a run's principal in the authz policy.
+var policyKind = map[string]string{"build": "build", "fix": "fix", "fix-conflict": "fix", "base": "fix", "review": "review"}
+
+// policyAction is the authz action a report kind maps to. Progress and needs-human are not actions of the
+// policy: they change nothing a run is trusted with.
+var policyAction = map[string]string{"approve": "report_verdict", "request-changes": "report_verdict", "fix-pushed": "push", "ready-for-review": "push"}
+
+// authorize asks the authz policy whether rec may take action on its PR's workflow. The run's binding (PR) comes
+// from its record; the head and branch it touches come from the workflow's state, which is also what the run
+// is bound to until the registry records a launch head. A policy error or a deny is a 403, and a failed query
+// is a 502.
+func (a *api) authorize(w http.ResponseWriter, r *http.Request, rec runid.Record, action string) bool {
+	var v view
+	if err := a.s.Query(r.Context(), rec.Workflow, wf.QueryState, &v); err != nil {
+		fail(w, http.StatusBadGateway, "query-failed", err.Error())
+		return false
+	}
+	host, _, _ := runid.Parse(rec.ID)
+	principal := "spiffe://" + runid.TrustDomain + "/" + host + "/run/" + policyKind[rec.Step] + "/" + rec.RunID
+	pr, _ := strconv.Atoi(rec.Workflow[strings.LastIndex(rec.Workflow, "/")+1:])
+	d, err := a.pol.Decide(r.Context(), policy.KindAuthz, map[string]any{
+		"action": action, "principal": principal, "run_pr": rec.PR, "run_branch": v.Branch, "run_head_sha": v.Head,
+		"pr": pr, "branch": v.Branch, "head_sha": v.Head,
+	})
+	if err != nil || !d.Allow {
+		why := strings.Join(d.Reasons, ",")
+		if err != nil {
+			why = err.Error()
+		}
+		fail(w, http.StatusForbidden, "policy-denied", "the policy denied "+action+" for a "+rec.Step+" run: "+why)
+		return false
+	}
+	return true
 }
 
 type body struct {
@@ -155,6 +193,9 @@ func (a *api) report(fixed string, kinds map[string]bool) http.HandlerFunc {
 			fail(w, http.StatusUnprocessableEntity, "no-pr", "run "+rec.RunID+" has no pull request workflow to report to")
 			return
 		}
+		if action := policyAction[kind]; action != "" && !a.authorize(w, r, rec, action) {
+			return
+		}
 		sig := wf.AgentSignal{Run: rec.RunKey, Kind: kind, Note: note, RunID: rec.RunID, Identity: rec.ID, Step: rec.Step, Attempt: rec.Attempt}
 		if err := a.s.Signal(r.Context(), id, wf.SigAgent, sig); err != nil {
 			fail(w, http.StatusBadGateway, "signal-failed", err.Error())
@@ -173,9 +214,10 @@ func (a *api) report(fixed string, kinds map[string]bool) http.HandlerFunc {
 
 // view is the part of the PR workflow's state query that `next` reads.
 type view struct {
-	Stage string
-	Head  string
-	Agent []wf.AgentSignal
+	Stage  string
+	Head   string
+	Branch string
+	Agent  []wf.AgentSignal
 	// Verdicts maps run key to the verdict the workflow took from it; Active is the run it waits on.
 	Verdicts map[string]string
 	Active   string
@@ -198,6 +240,10 @@ func (a *api) next(w http.ResponseWriter, r *http.Request) {
 	id, runKey := rec.Workflow, rec.RunKey
 	if id == "" {
 		fail(w, http.StatusUnprocessableEntity, "no-pr", "run "+rec.RunID+" has no pull request workflow")
+		return
+	}
+	// A fix run reading what the review asked for is the policy's read_review; other steps only read the stage.
+	if policyKind[rec.Step] == "fix" && !a.authorize(w, r, rec, "read_review") {
 		return
 	}
 	var v view

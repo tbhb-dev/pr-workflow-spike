@@ -5,6 +5,7 @@ package workflows
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -13,6 +14,8 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/classify"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/policy"
+	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/triage"
 	"github.com/tbhb-dev/pr-workflow-spike/factory/loop-worker/internal/wf"
 )
 
@@ -57,7 +60,7 @@ func TestInfraClassRerunsExactlyOnce(t *testing.T) {
 	if reruns != 1 || f.mn != 2 || runs != 0 {
 		t.Fatalf("reruns=%d reads=%d runs=%d", reruns, f.mn, runs)
 	}
-	if pv.Stage != "main-red" || len(pv.Main) != 2 || pv.Main[0].Decision != "rerun" || pv.Main[0].Class != "runner_lost" || pv.Main[1].Decision != "none" {
+	if pv.Stage != "main-red" || len(pv.Main) != 2 || pv.Main[0].Decision != "rerun" || pv.Main[0].Class != "runner_lost" || pv.Main[1].Decision != "fix" { // the spent rerun: the policy says fix_run (the old table said none)
 		t.Fatalf("stage %q decisions %+v", pv.Stage, pv.Main)
 	}
 }
@@ -112,5 +115,57 @@ func TestPrevCommitRedAttachesToIncident(t *testing.T) {
 	}
 	if len(pv.Main) != 1 || pv.Main[0].Decision != "attach" {
 		t.Fatalf("decisions %+v", pv.Main)
+	}
+}
+
+// The old decision function is the oracle: for every class, attribution, flaky history and spent rerun, the
+// real rerun policy agrees with it on whether the job is attached, rerun, or left for a fix. (A spent rerun was
+// "none" and is now "fix_run"; both mean no rerun and a fix, so they are one bucket here.)
+func TestRerunPolicyAgreesWithDecideMain(t *testing.T) {
+	pol, err := policy.Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket := func(d string) string {
+		if d == "none" {
+			return "fix"
+		}
+		return d
+	}
+	classes := []classify.Class{classify.RunnerLost, classify.Network, classify.CacheIO, classify.GitHub5xx, classify.Timeout,
+		classify.Compile, classify.Lint, classify.TestAssertion, classify.GeneratedDrift, classify.SizeLimit, classify.Unknown}
+	for _, c := range classes {
+		for _, prevRed := range []bool{false, true} {
+			for _, flaky := range []bool{false, true} {
+				for _, reran := range []bool{false, true} {
+					j := mainJob(c)
+					j.PrevRed, j.Flaky = prevRed, flaky
+					name := fmt.Sprintf("%s/prevRed=%t/flaky=%t/reran=%t", c, prevRed, flaky, reran)
+					want, _ := decideMain(j, reran)
+					var got string
+					if prevRed {
+						got, _ = mainDecision(j, wf.PolicyResult{})
+					} else {
+						class := string(triage.RerunClassOf(c))
+						if flaky {
+							class = "flake_infra"
+						}
+						prior := 0
+						if reran {
+							prior = 1
+						}
+						d, err := pol.Decide(context.Background(), policy.KindRerun,
+							triage.Result{Class: triage.Class(class), Source: triage.SourceRule, Confidence: 1}.RerunInput(true, prior, 0))
+						if err != nil {
+							t.Fatal(name, err)
+						}
+						got, _ = mainDecision(j, wf.PolicyResult{Allow: d.Allow, Outcome: d.Outcome, Reason: "x"})
+					}
+					if bucket(got) != bucket(want) {
+						t.Errorf("%s: policy %q, oracle %q", name, got, want)
+					}
+				}
+			}
+		}
 	}
 }
