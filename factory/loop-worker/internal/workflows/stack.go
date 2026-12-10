@@ -192,14 +192,35 @@ func Stack(ctx workflow.Context, in StackInput) error {
 		}
 		view.Layers[i].PR = pr
 		view.note(ctx, fmt.Sprintf("layer %d %s (%s) PR #%d base %s", i+1, how, short(view.Layers[i].Commit), pr, view.Layers[i].Base))
-		if i < len(in.BindDelay) && in.BindDelay[i] > 0 {
-			view.note(ctx, fmt.Sprintf("binding of layer %d held %s (knob)", i+1, in.BindDelay[i]))
-			_ = workflow.Sleep(ctx, in.BindDelay[i])
-		}
+	}
+	// Bind every layer by signal-with-start. Layers with no hold first, then the held ones (a knob) in order.
+	bindAt := func(i int) {
 		send(i, "bind")
 		view.Layers[i].Bound = true
 		register(i, "bound")
-		view.note(ctx, fmt.Sprintf("layer %d bound (PR #%d)", i+1, pr))
+		view.note(ctx, fmt.Sprintf("layer %d bound (PR #%d)", i+1, view.Layers[i].PR))
+	}
+	delay := func(i int) time.Duration {
+		if i < len(in.BindDelay) {
+			return in.BindDelay[i]
+		}
+		return 0
+	}
+	for i := range view.Layers {
+		if delay(i) == 0 {
+			bindAt(i)
+		}
+	}
+	waited := time.Duration(0)
+	for i := range view.Layers {
+		if d := delay(i); d > 0 {
+			if d > waited {
+				view.note(ctx, fmt.Sprintf("binding of layer %d held until %s after publication (knob)", i+1, d))
+				_ = workflow.Sleep(ctx, d-waited)
+				waited = d
+			}
+			bindAt(i)
+		}
 	}
 	if in.SourcePR > 0 {
 		// Supersede the source PR only after every replacement is bound.
