@@ -17,7 +17,7 @@ docker compose --env-file .env up --build
 ```
 
 - Webhook: reachable only through the tunnel, path `/github` on `${TUNNEL_HOSTNAME}`; port 8080 has no host port.
-- UI: <http://127.0.0.1:8090/>, published on the host loopback only and not routed through the tunnel.
+- UI: <http://127.0.0.1:8090/> on the host loopback; also served read-only (GET and HEAD only) on `${TUNNEL_HOSTNAME}` for every path except `/github`.
 - Temporal: `127.0.0.1:7233`, UI `http://127.0.0.1:8233/`.
 - Check the file without a daemon: `docker compose -f compose.yaml --env-file .env.example config`
   (needs `cloudflared/config.yml` rendered, or the bind mount path is simply not checked).

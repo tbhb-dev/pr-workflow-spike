@@ -8,4 +8,6 @@ ingress:
   - hostname: ${TUNNEL_HOSTNAME}
     path: ^/github$
     service: http://edge:8080
+  - hostname: ${TUNNEL_HOSTNAME}
+    service: http://edge:8090
   - service: http_status:404
