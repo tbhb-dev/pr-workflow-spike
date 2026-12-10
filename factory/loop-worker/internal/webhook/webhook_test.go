@@ -35,7 +35,7 @@ func TestReduceRestartControls(t *testing.T) {
 		t.Fatalf("%+v", lab)
 	}
 	cm, _ := Reduce("d", "issue_comment", []byte(`{"action":"created","comment":{"body":"/restart"},"repository":{"full_name":"o/r"},"issue":{"number":7,"pull_request":{}}}`))
-	if cm.Command != "" {
+	if cm.Event != "issue_comment" || cm.Label != "" {
 		t.Fatalf("%+v", cm)
 	}
 }
