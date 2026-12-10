@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "ini_parse",
+    srcs = glob(["src/ini_parse/*.py"]),
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "test_parse",
+    size = "small",
+    srcs = ["tests/test_parse.py"],
+    main = "tests/test_parse.py",
+    deps = [":ini_parse"],
+)
