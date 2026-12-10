@@ -169,7 +169,7 @@ type HarnessRequest struct {
 	PR      int
 	Name    string // the launch name, derived from Key by the workflow
 	Hosts   []string
-	Load    bool // load mode: Haiku, and the pinned account only
+	Load    bool   // load mode: Haiku, and the pinned account only
 	Base    string // review: the base branch to diff against; empty is main
 }
 type HarnessReply struct {
