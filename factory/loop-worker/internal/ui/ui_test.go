@@ -22,7 +22,7 @@ func (f *fakeVis) List(_ context.Context, q string) ([]WorkflowRow, error) {
 	f.queries = append(f.queries, q)
 	switch {
 	case q == "WorkflowId STARTS_WITH 'pr/'":
-		return []WorkflowRow{{ID: "pr/o/r/7", Type: "PR", Status: "Running", Stage: "review", PR: "7", StartTime: time.Unix(0, 0)}}, nil
+		return []WorkflowRow{{ID: "pr/o/r/7", Type: "PR", Status: "Running", Stage: "review", PR: "7", Repo: "o/r", Loop: "pr", StartTime: time.Unix(0, 0)}}, nil
 	case strings.HasPrefix(q, "ParentWorkflowId = 'pr/o/r/7'"):
 		return []WorkflowRow{{ID: "pr/o/r/7/review-1", Type: "Review", Status: "Completed", ParentID: "pr/o/r/7"}}, nil
 	case q == "WorkflowId STARTS_WITH 'repo/'":
@@ -177,6 +177,26 @@ func TestListenLocalAccepts(t *testing.T) {
 		cancel()
 		if err := <-done; err != nil && !strings.Contains(err.Error(), "address family") && !strings.Contains(err.Error(), "cannot assign") {
 			t.Errorf("%s: %v", addr, err)
+		}
+	}
+}
+
+func TestPRLinks(t *testing.T) {
+	rec := httptest.NewRecorder()
+	New(testDeps()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if want := `<a href="https://github.com/o/r/pull/7">o/r#7</a>`; !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("list row lacks %q", want)
+	}
+	for _, tt := range []struct{ repo, n, want string }{
+		{"o/r", "7", "https://github.com/o/r/pull/7"},
+		{"", "7", ""},
+		{"o/r", "", ""},
+		{"o/r", "7/../x", ""},
+		{"o", "7", ""},
+		{"o/r\"><b>", "7", ""},
+	} {
+		if got := prURL(tt.repo, tt.n); got != tt.want {
+			t.Errorf("prURL(%q, %q) = %q, want %q", tt.repo, tt.n, got, tt.want)
 		}
 	}
 }

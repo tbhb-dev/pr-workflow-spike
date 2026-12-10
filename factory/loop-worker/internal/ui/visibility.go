@@ -23,7 +23,9 @@ type WorkflowRow struct {
 	Type      string
 	Status    string
 	Stage     string // TbhbStage search attribute, if set
-	PR        string // TbhbPR search attribute, if set
+	PR        string // TbhbPR search attribute, if set (an issue number on intake and build rows)
+	Repo      string // TbhbRepo search attribute (owner/repo), if set
+	Loop      string // TbhbLoop search attribute: "pr" when PR is a pull request number
 	StartTime time.Time
 	ParentID  string
 }
@@ -65,6 +67,8 @@ func (t *temporalVisibility) List(ctx context.Context, query string) ([]Workflow
 			attrs := e.GetSearchAttributes().GetIndexedFields()
 			r.Stage = attr(dc, attrs["TbhbStage"])
 			r.PR = attr(dc, attrs["TbhbPR"])
+			r.Repo = attr(dc, attrs["TbhbRepo"])
+			r.Loop = attr(dc, attrs["TbhbLoop"])
 			rows = append(rows, r)
 		}
 		token = resp.GetNextPageToken()
