@@ -20,6 +20,7 @@ var unbounded = map[string]string{
 	"runChild": "waits on a run child; the child bounds itself with RunDeadline, heartbeat reconcile not yet added",
 	"Build":    "waits on run children; same gap as runChild",
 	"Probe":    "waits on a run child; same gap as runChild",
+	"sizeGate": "waits on the sizing run child and the stack start; same gap as runChild",
 }
 
 // TestEveryWaitHasATimer fails when a workflow function waits (selector, channel receive, Await, child result)

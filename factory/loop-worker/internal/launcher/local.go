@@ -291,6 +291,9 @@ func (l *Local) Launch(ctx context.Context, s Spec) (err error) {
 		base = "origin/" + m.Branch
 	case s.Profile == ProfileTriage: // single-shot, read-only: a detached look at main, nothing published
 		ref, base = "main", "origin/main"
+	case s.Profile == ProfileSizing: // single-shot, read-only: a detached look at the pinned build head
+		ref = s.Ref
+		base = "origin/" + s.Ref
 	case s.Profile == "review": // read-only look at the PR's branch
 		ref = s.Ref
 		base = "origin/" + s.Ref
@@ -326,7 +329,7 @@ func (l *Local) Launch(ctx context.Context, s Spec) (err error) {
 		claude = "claude"
 	}
 	denied := "SendMessage"
-	if s.Profile == ProfileTriage {
+	if s.Profile == ProfileTriage || s.Profile == ProfileSizing {
 		denied = "SendMessage Bash Edit Write NotebookEdit" // the answer is the log; the run changes nothing
 	}
 	script := fmt.Sprintf(`#!/bin/bash

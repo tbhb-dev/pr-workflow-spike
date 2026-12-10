@@ -317,8 +317,10 @@ func startWorkers(cfg *config.Config, tc client.Client, a *activities.A, table *
 	w.RegisterWorkflow(workflows.Intake)
 	w.RegisterWorkflowWithOptions(workflows.Admission, workflow.RegisterOptions{VersioningBehavior: workflow.VersioningBehaviorAutoUpgrade})
 	w.RegisterWorkflow(workflows.WrongHost)
+	w.RegisterWorkflow(workflows.Stack)
 	for n, f := range map[string]any{wf.ActPlaceRun: a.PlaceRun, "ReserveCap": a.ReserveCap, "ReleaseCap": a.ReleaseCap,
-		wf.ActEnsureAdmission: a.EnsureAdmission, wf.ActAlive: a.AliveWorkflows} {
+		wf.ActEnsureAdmission: a.EnsureAdmission, wf.ActAlive: a.AliveWorkflows,
+		wf.ActRegisterBranch: a.RegisterBranch, wf.ActReadRegistration: a.ReadRegistration} {
 		w.RegisterActivityWithOptions(f, activityName(n))
 	}
 	ws = append(ws, w)
@@ -329,7 +331,11 @@ func startWorkers(cfg *config.Config, tc client.Client, a *activities.A, table *
 		wf.ActComment: a.Comment, wf.ActPostReview: a.PostReview, wf.ActRecordApply: a.RecordApplied, wf.ActSignalPR: a.SignalPR,
 		wf.ActClassifyFailedJobs: a.ClassifyFailedJobs, wf.ActReadReview: a.ReadReview, wf.ActReconcileReview: a.ReconcileReview, wf.ActCheckMergeable: a.CheckMergeable,
 		wf.ActReadMainCI: a.ReadMainCI, wf.ActRerunCI: a.RerunCI, wf.ActCloseIssue: a.CloseIssue,
-		workflows.ActSignalLifeMeta: a.SignalLifeMeta} {
+		workflows.ActSignalLifeMeta: a.SignalLifeMeta,
+		wf.ActSizeOf: a.SizeOf, wf.ActPlanLayers: a.PlanLayers, wf.ActPushLayer: a.PushLayer, wf.ActOpenLayerPR: a.OpenLayerPR,
+		wf.ActRetargetPR: a.RetargetPR, wf.ActClosePR: a.ClosePR, wf.ActBindLayer: a.BindLayer, wf.ActSignalStack: a.SignalStack,
+		wf.ActBaseFixLayer: a.BaseFixLayer, wf.ActContainsCommit: a.ContainsCommit, wf.ActPostStatus: a.PostStatus,
+		workflows.ActStartLateStack: a.StartLateStack} {
 		w.RegisterActivityWithOptions(f, activityName(n))
 	}
 	ws = append(ws, w)

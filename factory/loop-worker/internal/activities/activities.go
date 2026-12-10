@@ -509,6 +509,9 @@ func (a *A) RunHarness(ctx context.Context, req wf.HarnessRequest) (wf.HarnessRe
 		case wf.ProfileReview:
 			// Never the maker's model: the maker is Sonnet, the reviewer is Opus, and the account is picked per run.
 			spec.Model, spec.Profile, spec.Ref = "claude-opus-5-5", "review", req.Branch
+		case wf.ProfileSizing:
+			// Sizing review: another model family than the maker's (Sonnet), single-shot, read-only.
+			spec.Model, spec.Profile, spec.Ref = "claude-opus-5-5", launcher.ProfileSizing, req.Branch
 		case wf.ProfileFix:
 			spec.Model, spec.Profile, spec.StartRef = "claude-sonnet-5-5", "build", "refs/heads/"+req.Branch
 		default:
@@ -559,6 +562,11 @@ func (a *A) RunHarness(ctx context.Context, req wf.HarnessRequest) (wf.HarnessRe
 				if req.Profile == wf.ProfileBuild {
 					rep.Branch = "agent/" + req.Name
 				}
+				if req.Profile == wf.ProfileSizing {
+					if lg, ok := a.Launcher.(interface{ Log(string) (string, error) }); ok {
+						rep.Answer, _ = lg.Log(req.Name)
+					}
+				}
 				return rep, nil
 			}
 		}
@@ -576,12 +584,22 @@ func (a *A) RunHarness(ctx context.Context, req wf.HarnessRequest) (wf.HarnessRe
 }
 
 func brief(r wf.HarnessRequest) string {
+	if r.Profile == wf.ProfileSizing {
+		return r.Brief // the sizing brief is whole: it changes nothing and publishes nothing
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "You work in the public repository %s, a throwaway design spike. Read docs/standards/README.md first.\n", r.Repo)
 	b.WriteString("Rules: add an SPDX header to every new source file; do not edit .github/, tools/, MODULE.bazel, .bazelrc, .bazelversion or mise.toml; keep the change small; never commit MODULE.bazel.lock or other build output; make every commit subject a Conventional Commit header of at most 64 characters, for example `feat(slug): add MakeN` (types: feat, fix, docs, test, chore, ci); run `bazel test //...` if it is available. Do not push, open or merge a pull request, and do not call any GitHub tool: commit on the branch you are on; the service publishes it.\n\n")
 	switch r.Profile {
 	case wf.ProfileReview:
-		fmt.Fprintf(&b, "Review pull request #%d (branch %s). You did not write it. The checkout is that branch, read-only for you. Read the diff against origin/main, check it does what its description says, builds, and has tests. Do not edit or commit anything.\n", r.PR, r.Branch)
+		base := r.Base
+		if base == "" {
+			base = "main"
+		}
+		fmt.Fprintf(&b, "Review pull request #%d (branch %s). You did not write it. The checkout is that branch, read-only for you. Read the diff against origin/%s, check it does what its description says, builds, and has tests. Do not edit or commit anything.\n", r.PR, r.Branch, base)
+		if r.Brief != "" {
+			b.WriteString(r.Brief + "\n")
+		}
 		b.WriteString("Report to the service with the `spike` command (it needs no setup): run `spike progress \"reviewing\"` when you start, and when you have decided run `spike verdict approve --note TEXT` (GO) or `spike verdict request-changes --note TEXT` (BLOCK). TEXT is your review: a Summary, then Findings if any, then what you verified. The verdict ends your run, so send it last, then run `spike next` and do what it says.\n")
 	case wf.ProfileFix:
 		fmt.Fprintf(&b, "Fix the pull request on branch %s. %s\nCommit the fix on the branch you are on. Run `spike progress \"fixing\"` when you start and `spike signal fix-pushed` when you have committed, then `spike next`.\n", r.Branch, r.Brief)

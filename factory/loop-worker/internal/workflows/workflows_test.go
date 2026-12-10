@@ -31,6 +31,26 @@ type fakeGH struct {
 	main   func(n int) wf.MainState // main's CI after the merge; nil means green
 	mn     int
 	closed []int
+	// stacks
+	reg      map[string]wf.Registration
+	toStack  []wf.LayerState
+	prClosed []int
+	merges   int
+}
+
+func (f *fakeGH) ReadRegistration(_ context.Context, branch string) (wf.Registration, error) {
+	return f.reg[branch], nil
+}
+func (f *fakeGH) SizeOf(context.Context, string, string, string) (wf.SizeReport, error) {
+	return wf.SizeReport{}, nil
+}
+func (f *fakeGH) SignalStack(_ context.Context, _, _ string, arg wf.LayerState) (bool, error) {
+	f.toStack = append(f.toStack, arg)
+	return true, nil
+}
+func (f *fakeGH) ClosePR(_ context.Context, _ string, n int, _ string) error {
+	f.prClosed = append(f.prClosed, n)
+	return nil
 }
 
 func (f *fakeGH) ReadMainCI(context.Context, string, int) (wf.MainState, error) {
@@ -51,7 +71,10 @@ func (f *fakeGH) ReadPR(context.Context, string, int) (wf.PRState, error) {
 }
 func (f *fakeGH) Record(context.Context, string, string) error               { return nil }
 func (f *fakeGH) Comment(context.Context, string, int, string) error         { return nil }
-func (f *fakeGH) Merge(context.Context, string, int, string) (string, error) { return "enqueued", nil }
+func (f *fakeGH) Merge(context.Context, string, int, string) (string, error) {
+	f.merges++
+	return "enqueued", nil
+}
 
 func newEnv(t *testing.T, f *fakeGH) *testsuite.TestWorkflowEnvironment {
 	var s testsuite.WorkflowTestSuite
@@ -65,6 +88,10 @@ func newEnv(t *testing.T, f *fakeGH) *testsuite.TestWorkflowEnvironment {
 	env.RegisterActivityWithOptions(f.ReadMainCI, activity.RegisterOptions{Name: wf.ActReadMainCI})
 	env.RegisterActivityWithOptions(f.CloseIssue, activity.RegisterOptions{Name: wf.ActCloseIssue})
 	env.RegisterActivityWithOptions(f.Merge, activity.RegisterOptions{Name: wf.ActMergePR})
+	env.RegisterActivityWithOptions(f.ReadRegistration, activity.RegisterOptions{Name: wf.ActReadRegistration})
+	env.RegisterActivityWithOptions(f.SizeOf, activity.RegisterOptions{Name: wf.ActSizeOf})
+	env.RegisterActivityWithOptions(f.SignalStack, activity.RegisterOptions{Name: wf.ActSignalStack})
+	env.RegisterActivityWithOptions(f.ClosePR, activity.RegisterOptions{Name: wf.ActClosePR})
 	return env
 }
 
