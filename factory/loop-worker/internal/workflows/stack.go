@@ -140,9 +140,9 @@ func Stack(ctx workflow.Context, in StackInput) error {
 	view.note(ctx, fmt.Sprintf("cut recorded at revision 1: base %s, %d layers, plan ref %s, uncovered files to the top layer: %v", short(plan.Base), n, planRef, plan.Uncovered))
 	goal := func() string {
 		var b strings.Builder
-		fmt.Fprintf(&b, "Stack %s for issue #%d (%s). Order, bottom first:", in.ID, in.Issue, in.Title)
+		b.WriteString(fmt.Sprintf("Stack %s for issue #%d (%s). Order, bottom first:", in.ID, in.Issue, in.Title))
 		for i, l := range view.Layers {
-			fmt.Fprintf(&b, " %d) %s on %s;", i+1, l.Purpose, l.Branch)
+			b.WriteString(fmt.Sprintf(" %d) %s on %s;", i+1, l.Purpose, l.Branch))
 		}
 		return b.String()
 	}
