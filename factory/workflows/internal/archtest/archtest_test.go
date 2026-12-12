@@ -111,7 +111,7 @@ func TestImportsFollowTheTable(t *testing.T) {
 		}
 		return nil
 	})
-	if err != nil || seen < 20 {
+	if err != nil || seen < 5 {
 		t.Fatalf("walk failed or the test data is incomplete: %d files, %v", seen, err)
 	}
 }

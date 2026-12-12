@@ -5,7 +5,7 @@ load("@rules_go//go:def.bzl", "go_library")
 
 go_library(
     name = "contracts",
-    srcs = ["contracts.go", "doc.go", "queues.go"],
+    srcs = ["doc.go", "queues.go"],
     importpath = "go.tbhb.dev/tbhbdev/factory/workflows/internal/contracts",
     visibility = ["//factory/workflows:__subpackages__"],
 )
