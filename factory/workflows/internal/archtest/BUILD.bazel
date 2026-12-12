@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "archtest",
+    srcs = ["doc.go"],
+    importpath = "go.tbhb.dev/tbhbdev/factory/workflows/internal/archtest",
+    visibility = ["//factory/workflows:__subpackages__"],
+)
+
+go_test(
+    name = "archtest_test",
+    size = "small",
+    srcs = ["archtest_test.go"],
+    data = [
+        "//factory/workflows/internal/contracts:gosrcs",
+        "//factory/workflows/internal/ids:gosrcs",
+        "//factory/workflows/internal/machine:gosrcs",
+        "//factory/workflows/internal/mode:gosrcs",
+        "//factory/workflows/internal/policy:gosrcs",
+        ":gosrcs",
+    ],
+    embed = [":archtest"],
+)
+
+filegroup(
+    name = "gosrcs",
+    srcs = glob(["*.go"]),
+    visibility = ["//factory/workflows/internal/archtest:__pkg__"],
+)
