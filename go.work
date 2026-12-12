@@ -7,4 +7,5 @@ use (
 	./factory/loop-worker
 	./factory/slug
 	./factory/spike-cli
+	./factory/workflows
 )

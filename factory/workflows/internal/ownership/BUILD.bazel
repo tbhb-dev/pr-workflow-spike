@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Tony Burns
+
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "ownership",
+    srcs = ["doc.go", "ownership.go"],
+    importpath = "go.tbhb.dev/tbhbdev/factory/workflows/internal/ownership",
+    visibility = ["//factory/workflows:__subpackages__"],
+)
+
+filegroup(
+    name = "gosrcs",
+    srcs = glob(["*.go"]),
+    visibility = ["//factory/workflows/internal/archtest:__pkg__"],
+)
